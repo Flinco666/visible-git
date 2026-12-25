@@ -2,6 +2,10 @@
 
 ### Do the Git thing. See the Git thing.
 
+![xQc 的 Git 梗截图](docs/assets/xqc-git-meme.png)
+
+*图片来源：xQc 直播画面截图（由项目维护者提供）。*
+
 让 AI 去做 Git 的事，让你看见每条开发路线的进度与成果。
 
 Visible Git 是 DeepSeek Harness（DSH）插件。它把需求拆成开发路线，用 Git worktree 为分支提供独立工作目录，让你查看任务、依赖、审计结果与阶段汇报。
