@@ -4,7 +4,7 @@
 
 ### Do the Git thing. See the Git thing.
 
-![xQc 的 Git 梗截图](docs/assets/xqc-git-meme.png)
+![xQc 的 Git 梗截图](docs/assets/xqc-git-meme-v2.png)
 
 让 AI 去做 Git 的事，让你看见每条开发路线的进度与成果。
 

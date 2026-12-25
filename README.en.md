@@ -4,7 +4,7 @@
 
 ### Do the Git thing. See the Git thing.
 
-![xQc Git meme](docs/assets/xqc-git-meme.png)
+![xQc Git meme](docs/assets/xqc-git-meme-v2.png)
 
 A visual AI development roadmap for DeepSeek Harness (DSH).
 
