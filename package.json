@@ -1,0 +1,39 @@
+{
+  "name": "@local/ai-roadmap",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "description": "AI 编程总控与分支状态机：在主对话里管理总目标、并行分支、WIP 存档、冷重启与 Squash 合并。",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client/client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client/client.js",
+    "client/style.css",
+    "lib/*.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "README.md",
+    "icon.svg"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  },
+  "scripts": {
+    "test": "node scripts/test-core.mjs"
+  }
+}

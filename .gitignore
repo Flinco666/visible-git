@@ -1,0 +1,5 @@
+# Local roadmap source of truth and its git worktrees / WIP archives.
+.ai-roadmap/
+
+# Optional local dependencies, if added later.
+node_modules/

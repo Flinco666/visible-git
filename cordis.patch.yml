@@ -1,0 +1,3 @@
+- insert:
+    - id: ai-roadmap
+      name: '@local/ai-roadmap'

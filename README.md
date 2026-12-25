@@ -51,4 +51,3 @@ npm test
 ---
 
 **English:** A visual AI development roadmap for DeepSeek Harness. Plan work, follow agent-driven Git branches, review results, and decide when to merge.
-
