@@ -35,5 +35,6 @@
   },
   "scripts": {
     "test": "node scripts/test-core.mjs"
-  }
+  },
+  "license": "MIT"
 }
