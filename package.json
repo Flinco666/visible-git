@@ -1,6 +1,6 @@
 {
   "name": "@local/ai-roadmap",
-  "version": "0.3.0",
+  "version": "0.3.1-alpha.2",
   "private": true,
   "type": "module",
   "description": "AI 编程总控与分支状态机：在主对话里管理总目标、并行分支、WIP 存档、冷重启与 Squash 合并。",
@@ -19,7 +19,14 @@
     "locale/*.json",
     "docs",
     "README.md",
-    "icon.svg"
+    "icon.svg",
+    "LICENSE",
+    "README.en.md",
+    "README.zh-CN.md",
+    "CHANGELOG.md",
+    "scripts/test-core.mjs",
+    "icon.png",
+    "screenshots.json"
   ],
   "dsh": {
     "bundle": {
@@ -36,5 +43,13 @@
   "scripts": {
     "test": "node scripts/test-core.mjs"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Flinco666/visible-git.git"
+  },
+  "engines": {
+    "node": ">=24",
+    "dsh": "0.3.0-rc.3"
+  }
 }

@@ -1570,3 +1570,29 @@
 .ar-root .ar-change-card.is-undo{--ar-accent:#984e21;border-color:#bd6832;background:#fff4e6;color:#784119}
 .ar-root .ar-change-card .ar-card-top{font-weight:700;color:var(--ar-accent)}
 .ar-root .ar-edge-dependency.ar-proposed-edge{stroke:#198871;stroke-dasharray:7 4;stroke-width:3}
+
+
+/* Manual order controls appear only while editing the graph layout. */
+.ar-root .ar-layout-card-controls {
+  position: absolute;
+  z-index: 3;
+  top: -13px;
+  right: 12px;
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--ar-line-strong);
+  background: var(--ar-panel);
+  border-radius: 7px;
+}
+.ar-root .ar-layout-card-controls button {
+  width: 27px;
+  height: 25px;
+  color: var(--ar-ink);
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  cursor: pointer;
+}
+.ar-root .ar-layout-card-controls button:disabled { opacity: .35; cursor: default; }
+.ar-root .ar-layout-card-controls button:not(:disabled):hover { background: var(--ar-teal-soft); }

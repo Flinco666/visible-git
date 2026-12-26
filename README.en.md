@@ -3,67 +3,55 @@
 </p>
 
 <h1 align="center">Visible Git</h1>
-
-<p align="center">DeepSeek Harness plugin · AI development roadmap</p>
-
-<p align="center">Visualize AI development branches, progress and review in one roadmap.</p>
-
+<p align="center">Visual AI development roadmaps for DeepSeek Harness</p>
+<p align="center"><a href="README.md">中文</a> · <b>English</b></p>
 <p align="center">
-  <b>English</b> · <a href="README.md">中文</a>
-</p>
-
-<p align="center">
-  <a href="https://github.com/Flinco666/visible-git/releases/tag/v0.3.0-alpha.1"><img src="https://img.shields.io/badge/release-v0.3.0--alpha.1-27786c" alt="Alpha release"></a>
+  <a href="https://github.com/Flinco666/visible-git/releases/tag/v0.3.1-alpha.2"><img src="https://img.shields.io/badge/release-v0.3.1--alpha.2-27786c" alt="Alpha release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
   <img src="https://img.shields.io/badge/host-DeepSeek%20Harness-4668a5" alt="DeepSeek Harness">
 </p>
-
-<p align="center"><a href="https://github.com/Flinco666/visible-git/releases/latest">Download</a> · <a href="#installation">Install</a> · <a href="#usage-and-boundaries">Usage</a> · <a href="#known-issues">Known issues</a></p>
+<p align="center"><a href="https://github.com/Flinco666/visible-git/releases/tag/v0.3.1-alpha.2">Download Alpha.2</a> · <a href="#install-and-use">Installation</a> · <a href="CHANGELOG.md">Changelog</a></p>
 
 ### Do the Git thing. See the Git thing.
 
 ![xQc Git meme](docs/assets/xqc-git-meme-v2.png)
 
-Visible Git breaks requirements into development routes and uses Git worktrees for branch workspaces. Follow tasks, dependencies, audit results and stage reports, then decide when to merge.
+A visual AI development roadmap and Git branch collaboration plugin for DeepSeek Harness (DSH). Turn requirements into independently reviewable branches, develop in Git worktrees, receive stage reports in the main conversation, and merge after user approval.
 
-**Requirements → Planning → Branch execution → Review → Merge confirmation**
+**Requirements → AI plan → parallel branch development → stage reports → user acceptance → confirmed merge**
 
-![Synthetic example of branches and dependencies](docs/assets/roadmap-v11-dependency-topology.png)
+## Install and use
 
-*The roadmap example uses synthetic test data.*
+1. Prepare DSH, Node.js 24 and Git 2.55. Alpha.2 was tested with the Windows DSH 0.3.0-rc.3 Web Host, Node.js 24.21.0 and Git 2.55.0.windows.3. Other environments require separate verification.
+2. Extract the package to a permanent directory. In the DSH plugin manager, choose third-party installation and enter the directory containing `package.json` and `cordis.patch.yml`. The existing plugin ID is `@local/ai-roadmap`.
+3. Open AI 路线图 in the sidebar. Initialize an independent repository or explicitly associate an existing project.
+4. Describe the requirements and inspect the branches, allowed paths, and dependencies. Confirm the plan and decide whether to start work. Branches and worktrees are created upon execution.
+5. Review stage reports, archived artifacts, tests and Git audits. Confirm node acceptance and merging, then continue with branches whose prerequisites are delivered.
 
-## Features
+## Alpha.2 changes
 
-- Preview and confirm a development plan.
-- Organize work into branches and nodes, and launch branch agents in separate worktrees.
-- Inspect dependencies, execution status, audits and stage reports.
-- Review nodes and decide whether to merge.
+- HTTP and RPC routes use the host's authentication and require an authenticated owner principal. Project, session and filesystem boundaries are checked; confirmed owner-directed cross-project operations remain available.
+- Initial planning uses a single host model stream. The interface displays the planning phase and received content length. Planning receipts include elapsed time, call count and available host usage data. Aggregate tokens and cached input are not billing amounts.
+- Durable stage reports and scoped artifacts survive worktree cleanup. The interface supports image enlargement, text previews, supported document downloads and actionable archive errors.
+- Layered dependency graphs support fit, zoom, pan, manual ordering of cards within the same dependency column, and saved layouts by graph topology.
 
-## Installation
+![Roadmap UI rendered using an isolated test project](docs/assets/alpha2-roadmap.png)
 
-This is an Alpha DSH bundle. Previous host testing used DSH 0.3.0-rc.3, Node.js 24 and Git 2.55. Other environments may differ.
+![Real DSH conversation showing the isolated simulated-executor stage report](docs/assets/alpha2-stage-report.png)
 
-1. Download and extract the release ZIP to a permanent location. If no release is available, use Code → Download ZIP.
-2. In DSH, open Plugins → Add plugin → Install third-party plugin.
-3. Enter the extracted directory containing `package.json` and `cordis.patch.yml`, then follow the prompts to install and enable it.
-4. Open AI 路线图 in the DSH sidebar. Without an associated project, the empty state is expected.
+![25-branch layout test](docs/assets/alpha2-roadmap-25.png)
 
-## Usage and boundaries
+*Rendered using isolated test data.*
 
-Describe your goal in the project workspace. Review the plan and each node's allowed paths before starting development. Check changes, tests and audits before accepting or merging.
+## Boundaries
 
-Project state is stored locally in `.ai-roadmap/`. Planning and summary refreshes send selected goals and repository context to the host model and may incur costs. Git worktrees share Git objects and refs, so concurrent changes and dependencies can conflict.
+Local project state lives in `.ai-roadmap/`. Planning and manual summary refreshes invoke the selected host model and may incur costs. Git worktrees share Git refs and objects. Review test evidence, path audits and merge conflicts before approving changes.
 
-## Known issues
+On Windows, a `SetNamedSecurityInfoW failed (Win32 5)` error indicates a host workspace authorization failure. Preserve the diagnostic and check the independent workspace authorization. A command that did not start has no passing test result. Other DSH versions and operating systems require separate verification.
 
-- On some Windows directories, DSH sandbox authorization may fail with `SetNamedSecurityInfoW failed (Win32 5)`, preventing commands from starting. Check workspace permissions and retain the error details.
-- Stage reports were smoke-tested on the local host. Other host environments still need verification.
-- Canvas drag optimization still needs interactive verification.
+Run `npm test` for isolated Git regression tests (including mocked model and executor services). The Alpha.2 candidate passed 98 automated tests and was installed into a clean DSH 0.3.0-rc.3 profile.
 
-## Development
+MIT license.
 
-```sh
-npm test
-```
 
-Automated tests use temporary Git repositories and mock services. Installation verification for the final release package remains pending.
+Before upgrading from Alpha.1, back up the project .ai-roadmap/ data and retain the previous package. A full in-place upgrade still needs separate validation.

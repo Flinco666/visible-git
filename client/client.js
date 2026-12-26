@@ -189,10 +189,11 @@ window.__ModuleLoader__.load({
     async function api(path, init) {
       let response;
       try {
-        response = await fetch(`${API}${path}`, { cache: 'no-store', ...(init || {}), headers: { ...(init?.headers || {}) } });
+        response = await fetch(`${API}${path}`, { cache: 'no-store', credentials: 'same-origin', ...(init || {}), headers: { ...(init?.headers || {}) } });
       } catch (error) {
         throw new Error(`无法连接路线图服务：${error?.message || error}`);
       }
+      if (response.status === 401 || response.status === 403) throw new Error('DSH 身份验证失败，请重新登录宿主或使用所有者会话。');
       let payload;
       try { payload = await response.json(); } catch { throw new Error(`路线图服务返回了非 JSON 响应（HTTP ${response.status}）`); }
       if (!response.ok || !payload?.ok) {
@@ -246,6 +247,21 @@ window.__ModuleLoader__.load({
     async function getState(projectRoot = null, options = {}) {
       return api(roadmapStatePath(projectRoot, options.sessionId ?? LIVE.sessionId, options.workspaceRoot || null), options.signal ? { signal: options.signal } : undefined);
     }
+    const GRAPH_VIEW_KEY = 'ai-roadmap.graph-views.v1';
+    function savedGraphView(key, value) {
+      if (!key) return null;
+      try {
+        const views = JSON.parse(window.localStorage?.getItem(GRAPH_VIEW_KEY) || '{}');
+        if (value) {
+          delete views[key]; views[key] = value;
+          const entries = Object.entries(views).slice(-24);
+          window.localStorage?.setItem(GRAPH_VIEW_KEY, JSON.stringify(Object.fromEntries(entries)));
+        }
+        const view = views[key];
+        return view && Number.isFinite(view.x) && Number.isFinite(view.y) && Number.isFinite(view.zoom) && view.zoom >= 0.25 && view.zoom <= 2.4 ? view : null;
+      } catch { return null; }
+    }
+
     function createRoadmapStateGate() {
       let generation = 0;
       let active = null;
@@ -365,7 +381,7 @@ window.__ModuleLoader__.load({
       const review = s.branches.find(b => !b.archived && b.nodes.some(n=>n.status === 'review'));
       const running = s.branches.find(b => !b.archived && b.nodes.some(n=>n.status === 'running'));
       const primary = s.changes?.draft ? actionButton(s.changes.draft.kind==='undo'?'查看撤销预览':'查看规划差异','change-open') : archived ? '' : s.autoPlan ? actionButton('确认开发方案','auto-plan-open')
-        : status === 'generating' ? actionButton('正在规划中','')
+        : status === 'generating' ? actionButton('查看规划进度','auto-plan-progress')
         : status === 'empty' ? actionButton('补充项目需求','edit-goal')
         : status !== 'confirmed' && !s.branches.length ? actionButton(status === 'failed' ? '重新尝试' : '生成规划','auto-plan-start')
         : red ? actionButton('查看问题','show-issues')
@@ -405,11 +421,11 @@ window.__ModuleLoader__.load({
         <section class="ar-ai-start">
           <div class="ar-eyebrow"><span>AI 路线规划</span><span class="ar-eyebrow-rule"></span><span class="ar-overall-code">GOAL → ROADMAP</span></div>
           <h1>先说目标，<em>AI 替你拆路。</em></h1>
-          <p>写下一个可交付的终点。AI 会读取仓库目录，把它拆成 3–6 个可并行开发的模块、分支与首个可执行节点；确认前不会改动任何文件。</p>
+          <p>写下一个可交付的终点。AI 会读取仓库目录，把它拆成按实际功能与依赖划分的开发分支和首个可执行节点；确认前不会改动任何文件。</p>
           <form data-form="auto-plan-start" class="ar-ai-start-form">
             <label class="ar-field"><span class="ar-field-label">总目标</span><input class="ar-input ar-input-hero" name="title" data-autofocus required maxlength="180" autocomplete="off" placeholder="例如：做一款自动读取本地信息并由 AI 整理生成日程的软件" value="${esc(s?.goal?.title || '')}"></label>
             <label class="ar-field"><span class="ar-field-label">补充说明 <span class="ar-optional">可选</span></span><textarea class="ar-textarea" name="objective" rows="3" placeholder="给谁用、有哪些关键场景、怎样算达成。">${esc(s?.goal?.objective || '')}</textarea></label>
-            <div class="ar-ai-start-actions"><button type="submit" class="ar-btn ar-btn-ai ar-btn-large">生成规划草稿</button><span class="ar-ai-start-note">由 DSH 默认快速模型生成 · 确认仅保存逻辑路线，开工时创建 Git 资源</span></div>
+            <div class="ar-ai-start-actions"><button type="submit" class="ar-btn ar-btn-ai ar-btn-large">生成规划草稿</button><span class="ar-ai-start-note">由 DSH 当前默认模型生成 · 确认仅保存逻辑路线，开工时创建 Git 资源</span></div>
           </form>
           <details class="ar-manual-fold"><summary>手动入口 · 自己填写目标与分支</summary><div class="ar-manual-fold-body"><button type="button" class="ar-mini-btn" data-action="edit-goal">填写详细目标 →</button><span>只想手动管理？仍可从顶部锚点设置目标后逐步创建分支与模块。</span></div></details>
         </section>
@@ -418,8 +434,8 @@ window.__ModuleLoader__.load({
 
     const CARD_W = 282;
     const CARD_H = 158;
-    const COL_GAP = 52;
-    const ROW_GAP = 38;
+    const COL_GAP = 80;
+    const ROW_GAP = 64;
     const GRAPH_PAD = 24;
     const HUB_W = 172;
     const HUB_H = 130;
@@ -427,7 +443,7 @@ window.__ModuleLoader__.load({
     const MILESTONE_W = 252;
     const MILESTONE_GAP = 48;
     const GRAPH_MIN_AUTO_ZOOM = 0.62;
-    const DETOUR_LANE_STEP = 12;
+    const DETOUR_LANE_STEP = 18;
 
     function branchPrecedenceEdges(branches, byId) {
       const edges = [];
@@ -488,13 +504,15 @@ window.__ModuleLoader__.load({
 
     function countEdgeCrossings(layers, forwardEdges) {
       const order = new Map();
-      layers.forEach((layer) => layer.forEach((id, index) => order.set(id, index)));
+      const column = new Map();
+      layers.forEach((layer, layerIndex) => layer.forEach((id, index) => { order.set(id, index); column.set(id, layerIndex); }));
       let crossings = 0;
       for (let i = 0; i < forwardEdges.length; i += 1) {
         for (let j = i + 1; j < forwardEdges.length; j += 1) {
           const first = forwardEdges[i];
           const second = forwardEdges[j];
-          if (first.from === second.from || first.to === second.to) continue;
+          if (first.from === second.from || first.to === second.to ||
+              column.get(first.from) !== column.get(second.from) || column.get(first.to) !== column.get(second.to)) continue;
           const a = (order.get(first.from) || 0) - (order.get(second.from) || 0);
           const b = (order.get(first.to) || 0) - (order.get(second.to) || 0);
           if (a * b < 0) crossings += 1;
@@ -508,7 +526,7 @@ window.__ModuleLoader__.load({
     // hand-edited cycle harmless, barycentre passes reduce crossings, and y
     // positions are packed deterministically. Status/progress never take part,
     // so a polling refresh with the same structure redraws identical geometry.
-    function layoutGraph(branches, moduleCount = 0) {
+    function layoutGraph(branches, moduleCount = 0, options = {}) {
       const list = Array.isArray(branches) ? branches : [];
       const byId = new Map(list.map((branch) => [branch.id, branch]));
       const rank = new Map(list.map((branch, index) => [branch.id, index]));
@@ -595,7 +613,7 @@ window.__ModuleLoader__.load({
 
       const positionsInLayer = (candidate) => {
         const position = new Map();
-        candidate.forEach((layer) => layer.forEach((id, index) => position.set(id, index)));
+        candidate.forEach((layer) => layer.forEach((id, index) => position.set(id, (index + 0.5) / layer.length)));
         return position;
       };
       const sweep = (candidate, fromLayer, toLayer, step, useIncoming) => {
@@ -624,6 +642,10 @@ window.__ModuleLoader__.load({
         if (crossing < bestCrossings) { best = layers.map((layer) => layer.slice()); bestCrossings = crossing; }
       }
       layers = best;
+      // A manual layout changes vertical order only. Dependency columns are
+      // still computed from the real graph, and packing preserves card gaps.
+      const manual = Array.isArray(options.manualOrder) ? new Map(options.manualOrder.map((id,index)=>[id,index])) : null;
+      if (manual) layers = layers.map(layer => layer.slice().sort((a,b)=>(manual.get(a) ?? Infinity)-(manual.get(b) ?? Infinity) || layer.indexOf(a)-layer.indexOf(b)));
 
       const rowStep = CARD_H + ROW_GAP;
       const maxRows = Math.max(1, ...layers.map((layer) => layer.length));
@@ -654,6 +676,36 @@ window.__ModuleLoader__.load({
         const layer = layerOf.get(branch.id);
         positions.set(branch.id, { x: firstX + layer * (CARD_W + COL_GAP), y: centres.get(branch.id) - CARD_H / 2, cy: centres.get(branch.id), layer });
       }
+
+      // Hide only dependency edges implied by another forward dependency
+      // path. Keep the original graph intact for scheduling and inspection.
+      const dependencies = edges.filter(edge => edge.kind === 'dependency');
+      const forward = dependencies.filter(edge => layerOf.get(edge.to) > layerOf.get(edge.from));
+      for (const edge of forward) {
+        if (options.showAllDependencies) continue;
+        const seen = new Set([edge.from]);
+        const queue = [edge.from];
+        while (queue.length && !edge.suppressed) {
+          const current = queue.pop();
+          for (const next of forward) {
+            if (next === edge || next.from !== current) continue;
+            if (next.to === edge.to) { edge.suppressed = true; break; }
+            if (!seen.has(next.to)) { seen.add(next.to); queue.push(next.to); }
+          }
+        }
+      }
+      // Spread the visible endpoints along card sides to separate fan-outs
+      // and joins. Ordering follows the opposite card's vertical position.
+      const visible = dependencies.filter(edge => !edge.suppressed);
+      for (const branch of list) {
+        const outgoing = visible.filter(edge => edge.from === branch.id)
+          .sort((a,b) => positions.get(a.to).cy - positions.get(b.to).cy);
+        const incoming = visible.filter(edge => edge.to === branch.id)
+          .sort((a,b) => positions.get(a.from).cy - positions.get(b.from).cy);
+        const offset = (index, count) => count < 2 ? 0 : (index / (count - 1) - 0.5) * Math.min(96, (count - 1) * 14);
+        outgoing.forEach((edge, index) => { edge.fromOffset = offset(index, outgoing.length); });
+        incoming.forEach((edge, index) => { edge.toOffset = offset(index, incoming.length); });
+      }
       const entries = [];
       const terminals = [];
       components.forEach((component, componentIndex) => {
@@ -669,6 +721,7 @@ window.__ModuleLoader__.load({
 
       let lane = 0;
       for (const edge of edges) {
+        if (edge.suppressed) continue;
         const depthGap = layerOf.get(edge.to) - layerOf.get(edge.from);
         edge.route = depthGap === 1 ? 'adjacent' : depthGap > 1 ? 'detour' : 'loop';
         // Every out-of-gutter route gets its own bus line. This includes a
@@ -732,17 +785,31 @@ window.__ModuleLoader__.load({
     // card band: it drops into one dedicated lane below every node and returns
     // through the gap before its consumer. The returned polyline therefore
     // never intersects a node rectangle.
-    function topologyEdgeRoute(from, to, layout, lane = 0) {
-      const x1 = from.x + CARD_W; const y1 = from.cy;
-      const x2 = to.x; const y2 = to.cy;
+    function topologyEdgeRoute(from, to, layout, lane = 0, ports = {}) {
+      const x1 = from.x + CARD_W; const y1 = from.cy + (ports.fromOffset || 0);
+      const x2 = to.x; const y2 = to.cy + (ports.toOffset || 0);
       const depthGap = (to.layer ?? 0) - (from.layer ?? 0);
       if (depthGap === 1) {
         const bend = Math.max(22, (x2 - x1) * 0.5);
         return { route: 'adjacent', d: `M ${x1} ${y1} C ${x1 + bend} ${y1}, ${x2 - bend} ${y2}, ${x2} ${y2}` };
       }
-      const laneY = (layout.routeBottom ?? 0) + Math.max(0, lane) * DETOUR_LANE_STEP;
-      const afterProvider = x1 + Math.max(12, COL_GAP * 0.4);
-      const beforeConsumer = x2 - Math.max(10, MILESTONE_GAP * 0.36);
+      let laneY = (layout.routeBottom ?? 0) + Math.max(0, lane) * DETOUR_LANE_STEP;
+      const gutterOffset = (Math.max(0, lane) % 5) * 5;
+      const afterProvider = x1 + Math.max(12, COL_GAP * 0.22) + gutterOffset;
+      const beforeConsumer = x2 - Math.max(12, COL_GAP * 0.22) - gutterOffset;
+      // Prefer an open horizontal corridor through intermediate columns. The
+      // gutters remain outside cards. Fall back to the dedicated bus for loops
+      // and for dense columns with no safe corridor.
+      if (depthGap > 1) {
+        const clearance = 14;
+        const obstacles = [...layout.positions.values()].filter(p => p.x < beforeConsumer && p.x + CARD_W > afterProvider);
+        const candidates = [y1,y2,(y1+y2)/2,...obstacles.flatMap(p => [p.y-clearance,p.y+CARD_H+clearance])];
+        const travel = y => Math.abs(y-y1)+Math.abs(y-y2);
+        for (const y of candidates) {
+          if (y < GRAPH_PAD || travel(y) >= travel(laneY) || obstacles.some(p => y > p.y-clearance && y < p.y+CARD_H+clearance)) continue;
+          laneY = y;
+        }
+      }
       const points = [
         { x: x1, y: y1 }, { x: afterProvider, y: y1 }, { x: afterProvider, y: laneY },
         { x: beforeConsumer, y: laneY }, { x: beforeConsumer, y: y2 }, { x: x2, y: y2 },
@@ -751,11 +818,12 @@ window.__ModuleLoader__.load({
     }
 
     function fitGraphView(layout, width, height) {
+      const minimum = width >= 760 && layout.width > 2000 ? 0.25 : GRAPH_MIN_AUTO_ZOOM;
       const raw = Math.min((width - 32) / layout.width, (height - 28) / layout.height);
-      const zoom = clamp(raw, GRAPH_MIN_AUTO_ZOOM, 1.15);
+      const zoom = clamp(raw, minimum, 1.15);
       return {
-        zoom, clamped: raw < GRAPH_MIN_AUTO_ZOOM,
-        x: raw >= GRAPH_MIN_AUTO_ZOOM ? Math.max(8, (width - layout.width * zoom) / 2) : 16,
+        zoom, clamped: raw < minimum,
+        x: raw >= minimum ? Math.max(8, (width - layout.width * zoom) / 2) : 16,
         y: Math.max(10, (height - layout.height * zoom) / 2),
       };
     }
@@ -777,13 +845,13 @@ window.__ModuleLoader__.load({
     function dependencyEdgeMarkup(branches, layout) {
       const edges = [];
       const byId = new Map(branches.map((branch) => [branch.id, branch]));
-      for (const edge of (layout.edges || []).filter((item) => item.kind === 'dependency')) {
+      for (const edge of (layout.edges || []).filter((item) => item.kind === 'dependency' && !item.suppressed)) {
         const branch = byId.get(edge.to);
         const dependency = edge.dependency || { id: edge.from, title: edge.from };
         const consumer = layout.positions.get(edge.to);
         const provider = layout.positions.get(edge.from);
         if (!branch || !consumer || !provider) continue;
-        const geometry = topologyEdgeRoute(provider, consumer, layout, edge.lane ?? 0);
+        const geometry = topologyEdgeRoute(provider, consumer, layout, edge.lane ?? 0, edge);
         const ready = dependency.ready === true || dependency.status === 'merged';
         edges.push(`<path class="ar-edge-dependency ${ready ? 'is-ready' : 'is-waiting'}${dependency.proposed?' ar-proposed-edge':''}" data-dependency-edge="${esc(dependency.id || edge.from)}→${esc(edge.to)}" data-edge-route="${edge.route}" d="${geometry.d}" marker-end="url(#ar-dep-arrow-${ready ? 'ready' : 'waiting'})"><title>功能前置：${esc(dependency.title || dependency.id || edge.from)} → ${esc(branch.title)}；${ready ? '前置已合入' : '等待前置验收并合入'}</title></path>`);
       }
@@ -864,11 +932,12 @@ window.__ModuleLoader__.load({
         return `<section class="ar-graph-panel ar-graph-empty">
           <div class="ar-empty-art" aria-hidden="true"><span class="ar-empty-origin">总目标</span><i></i><span class="ar-empty-ghost">模块 A</span><span class="ar-empty-ghost">模块 B</span><span class="ar-empty-ghost dim">…</span><span class="ar-empty-ghost is-result">交付</span></div>
           <h3>${locked ? '这个版本还没有分支' : s.planning?.status === 'confirmed' ? '当前版本尚无开发分支' : s.planning?.status === 'generating' ? '正在生成规划草稿…' : '等待初始规划'}</h3>
-          <p>${locked ? '历史版本已锁定，只读查看。切换到活跃版本继续规划。' : esc(s.planning?.error || (s.planning?.status === 'confirmed' ? '可手动添加模块和分支。' : '补充需求并生成规划，确认后才会保存正式分支。'))}</p>
+          <p>${locked ? '历史版本已锁定，只读查看。切换到活跃版本继续规划。' : esc(s.planning?.status === 'generating' ? planningProgressLabel(s.planning) : s.planning?.error || (s.planning?.status === 'confirmed' ? '可手动添加模块和分支。' : '补充需求并生成规划，确认后才会保存正式分支。'))}</p>
           ${locked ? '' : `<details class="ar-manual-fold ar-graph-manual"><summary>手动入口 · 新建分支 / 模块</summary><div class="ar-manual-fold-body"><button type="button" class="ar-btn ar-btn-quiet ar-btn-small" data-action="new-branch">＋ 新建分支</button><button type="button" class="ar-btn ar-btn-quiet ar-btn-small" data-action="new-module">＋ 新建模块</button></div></details>`}
         </section>`;
       }
-      const layout = layoutGraph(branches, modules.length);
+      const layout = layoutGraph(branches, modules.length, { showAllDependencies: view.showAllDependencies === true, manualOrder:view.manualOrder });
+      const hiddenDependencies = layout.edges.filter(edge => edge.suppressed).length;
       const states = new Map(branches.map((branch) => [branch.id, branchState(branch)]));
       const edges = [];
       for (const id of layout.roots) {
@@ -937,6 +1006,9 @@ window.__ModuleLoader__.load({
         const modelText = branch.activeRunModel
           ? `运行中 · ${modelShort(branch.activeRunModel)}${nextModel && (nextModel.provider !== branch.activeRunModel.provider || nextModel.model !== branch.activeRunModel.model || (nextModel.reasoningEffort || '') !== (branch.activeRunModel.reasoningEffort || '')) ? ` · 下次 ${modelShort(nextModel)}` : ''}`
           : nextModel?.model ? `${branch.modelConfig?.mode === 'custom' ? '已配置' : '继承'} · ${modelShort(nextModel)}` : '继承 DSH 默认模型';
+        const layer = layout.layers[pos.layer];
+        const order = layer.indexOf(branch.id);
+        const moveControls = view.editLayout && layer.length > 1 ? `<div class="ar-layout-card-controls"><button type="button" data-action="layout-move-up" data-branch="${esc(branch.id)}" aria-label="上移 ${esc(branch.title)}" ${order===0?'disabled':''}>↑</button><button type="button" data-action="layout-move-down" data-branch="${esc(branch.id)}" aria-label="下移 ${esc(branch.title)}" ${order===layer.length-1?'disabled':''}>↓</button></div>` : '';
         const diffs=change?.rows.filter(r=>r.branchId===branch.id);
         if (diffs?.length) {
           const undo=change.kind==='undo';
@@ -948,14 +1020,14 @@ window.__ModuleLoader__.load({
               <span class="ar-card-title">${esc(branch.title)}</span><code class="ar-card-git">${esc(branch.gitBranch)}</code>
               <span class="ar-card-model">${edges.length?(undo?'移除前置 · ':'新增前置 · ')+esc(edges.join('、')):esc(diffs[0].module)}</span>
               <span class="ar-card-deliverable">${esc(diffs.map(r=>r.nodeId+' '+r.node.title).join('、'))}</span>
-            </button></div>`;
+            </button>${moveControls}</div>`;
         }
         if (preview) return `<div class="ar-branch-card tone-idle" style="left:${pos.x}px;top:${pos.y}px;width:${CARD_W}px;height:${CARD_H}px;--ar-accent:#7352ac" data-branch-card="${esc(branch.id)}" data-layout-layer="${pos.layer}">
           <button class="ar-branch-main" data-action="preview-detail" data-branch="${esc(branch.id)}">
             <span class="ar-card-top">${branch.role === 'prerequisite' ? '技术前置' : '功能分支'} · ${waitingDependencies.length ? '依赖 ' + waitingDependencies.length + ' 项' : '首批可启动'} ↗</span>
             <span class="ar-card-title">${esc(branch.title)}</span><code class="ar-card-git">${esc(branch.gitBranch)}</code>
             <span class="ar-card-model">${esc(branch.moduleName)}</span><span class="ar-card-deliverable">首节点 · ${esc(nodes[0].title)}</span>
-          </button></div>`;
+          </button>${moveControls}</div>`;
         return `<div class="ar-branch-card tone-${state.tone} ${merged ? 'is-merged' : ''} ${special}" style="left:${pos.x}px;top:${pos.y}px;width:${CARD_W}px;height:${CARD_H}px;--ar-accent:${state.color};--ar-state:${state.color}" data-branch-card="${esc(branch.id)}" data-branch-state="${state.tone}" data-layout-layer="${pos.layer}">
           <button type="button" class="ar-branch-main" data-action="open-branch" data-branch="${esc(branch.id)}" aria-label="打开分支：${esc(branch.title)}，验收状态 ${esc(state.label)}，预估进度 ${percent}%">
             <span class="ar-card-top"><span class="ar-branch-code">B${String(index + 1).padStart(2, '0')}</span><span class="ar-branch-state tone-${state.tone}"><i></i>${esc(state.label)}</span>${waitingDependencies.length ? `<span class="ar-dependency-chip" title="等待前置验收并合入：${esc(waitingDependencies.map((item) => item.title || item.id).join('、'))}">待前置 ${waitingDependencies.length}</span>` : ''}${branch.overlapWarnings?.length ? `<span class="ar-overlap-chip" title="与其他分支重叠修改：${esc(branch.overlapWarnings.map((item) => item.path).join('、'))}">⚠ 重叠修改</span>` : ''}${branch.alert ? '<span class="ar-card-alert" title="审计红点"></span>' : ''}<span class="ar-card-open" aria-hidden="true">↗</span></span>
@@ -965,6 +1037,7 @@ window.__ModuleLoader__.load({
             <span class="ar-card-deliverable" title="${esc(deliverable)}">${esc(deliverable)}</span>
             <span class="ar-card-progress" role="progressbar" aria-label="预估进度（按阶段估算）" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}"><span class="ar-card-progress-track"><i style="width:${percent}%"></i></span><b>${percent}%</b><small>预估</small></span>
           </button>
+          ${moveControls}
           ${!merged && !locked ? `<button type="button" class="ar-fork-btn" data-action="fork-branch" data-branch="${esc(branch.id)}" title="从这条分支分叉" aria-label="从「${esc(branch.title)}」分叉">⑂<span>分叉</span></button>` : ''}
         </div>`;
       }).join('');
@@ -997,7 +1070,7 @@ window.__ModuleLoader__.load({
             <div class="ar-destination-list-head"><span>模块完成清单</span><b>${doneModules}/${modules.length}</b></div>
             <ul class="ar-destination-list">${checklist || '<li class="ar-destination-item is-empty">尚无模块清单</li>'}</ul>
           </aside>
-        </div><div class="ar-graph-controls"><button type="button" data-action="zoom-out" aria-label="缩小">−</button><span>${Math.round(zoom * 100)}%</span><button type="button" data-action="zoom-in" aria-label="放大">＋</button><button type="button" data-action="fit-graph" title="适应画布">适应画布</button></div></div>
+        </div><div class="ar-graph-controls"><button type="button" data-action="layout-edit" aria-pressed="${view.editLayout===true}" title="调整同列分支的上下顺序">${view.editLayout?'完成布局':'调整布局'}</button>${view.editLayout?'<button type="button" data-action="layout-reset">恢复自动布局</button>':''}<button type="button" data-action="toggle-dependencies" aria-pressed="${view.showAllDependencies === true}" title="切换是否显示可由其他前置关系推导的连线">${view.showAllDependencies ? '简洁连线' : '全部连线'}${hiddenDependencies ? ' · 隐藏 ' + hiddenDependencies : ''}</button><button type="button" data-action="zoom-out" aria-label="缩小">−</button><span>${Math.round(zoom * 100)}%</span><button type="button" data-action="zoom-in" aria-label="放大">＋</button><button type="button" data-action="fit-graph" title="适应画布">适应画布</button></div></div>
         <div class="ar-graph-foot"><span class="ar-legend"><i class="ar-legend-dot tones-idle"></i>未开始</span><span class="ar-legend"><i class="ar-legend-dot tones-developing"></i>开发中</span><span class="ar-legend"><i class="ar-legend-dot tones-review"></i>待验收</span><span class="ar-legend"><i class="ar-legend-dot tones-stale"></i>测试已过期</span><span class="ar-legend"><i class="ar-legend-dot tones-mergeable"></i>可合入</span><span class="ar-legend"><i class="ar-legend-dot tones-merged"></i>已交付</span><span class="ar-legend"><i class="ar-legend-dot tones-blocked"></i>阻塞</span><span class="ar-legend"><i class="ar-leg-fork"></i>派生 / 修复</span><span class="ar-legend"><i class="ar-leg-dependency"></i>功能前置</span><span class="ar-legend"><i class="ar-leg-flow"></i>汇入交付</span><span class="ar-graph-tip">拖动画布平移 · 滚轮缩放 · 点卡片看详情</span></div>
       </section>`;
     }
@@ -1348,9 +1421,16 @@ window.__ModuleLoader__.load({
       return `<div class="ar-modal-wrap"><div class="ar-modal-scrim" data-action="close-dialog" aria-hidden="true"></div><section class="ar-modal ${wide ? 'ar-modal-wide' : ''}" role="dialog" aria-modal="true" aria-label="${esc(title)}"><header class="ar-modal-head"><div><div class="ar-eyebrow"><span>${esc(kicker)}</span><span class="ar-eyebrow-rule"></span></div><h2>${esc(title)}</h2></div><button type="button" class="ar-icon-btn" data-action="close-dialog" aria-label="关闭弹窗">×</button></header><div class="ar-modal-body">${content}</div></section></div>`;
     }
 
+    function planningProgressLabel(planning) {
+      const p = planning?.progress;
+      if (!p) return '准备规划请求…';
+      const phase = {repository:'读取仓库目录摘要',model:'模型正在分析需求与依赖',receiving:'正在接收规划内容',validation:'正在校验分支、文件范围与依赖'}[p.phase] || '正在规划';
+      return phase + ' · 已用 ' + Math.max(0, Math.floor((Date.now()-Date.parse(p.startedAt))/1000)) + ' 秒' + (p.outputChars ? ' · ' + p.outputChars + ' 字符' : '');
+    }
+
     function renderAutoPlanDialog(s, dialog, ui) {
       if (dialog.loading) {
-        return modalFrame('AI 正在拆解总目标', 'AI PLANNING', `<div class="ar-autoplan-loading"><span class="ar-spinner"></span><b>正在读取仓库信息并生成模块、分支与首个节点…</b><p>预览期间不会创建任何 Git 分支或修改项目文件。</p></div>`);
+        return modalFrame('AI 正在拆解总目标', 'AI PLANNING', `<div class="ar-autoplan-loading"><span class="ar-spinner"></span><b role="status">${esc(planningProgressLabel(s.planning))}</b><p>预览期间不会创建任何 Git 分支或修改项目文件。</p>${s.planning?.status === 'generating' && s.planning.id ? '<button type="button" class="ar-btn" data-action="cancel-running-plan">取消规划</button>' : ''}</div>`);
       }
       const plan = s.autoPlan;
       if (!plan || !plan.modules?.length) return '';
@@ -1674,7 +1754,8 @@ window.__ModuleLoader__.load({
               if (!alive) return;
               const value = mime === 'text/plain'
                 ? { text: new TextDecoder().decode(Uint8Array.from(atob(content), ch => ch.charCodeAt(0))) }
-                : { url: 'data:' + mime + ';base64,' + content };
+                : mime.startsWith('image/') ? { url: 'data:' + mime + ';base64,' + content }
+                  : { download: 'data:application/octet-stream;base64,' + content };
               setLoaded(prev => ({...prev,[item.id]:value}));
             }).catch(() => { if (alive) setLoaded(prev => ({...prev,[item.id]:{error:'归档加载失败'}})); });
         }
@@ -1692,11 +1773,14 @@ window.__ModuleLoader__.load({
           const data = loaded[item.id];
           const error = item.error || data?.error;
           return h('button',{type:'button',key:index,className:'ar-media-item',disabled:!data || !!error,
-            onClick:() => {setActive(item); dialog.current.showModal();}},
+            onClick:() => {
+              if (data?.download) { const link = document.createElement('a'); link.href = data.download; link.download = item.name; link.click(); return; }
+              setActive(item); dialog.current.showModal();
+            }},
             data?.url ? h('img',{src:data.url,alt:item.name,loading:'lazy',
               onError:() => setLoaded(prev => ({...prev,[item.id]:{error:'图片无法解码'}}))}) : null,
             h('strong',null,item.name),h('small',null,error || (!sid ? '请在项目主对话查看' : !data ? '正在读取归档…'
-              : (item.name.split('.').pop().toUpperCase() + (data.url ? ' · 放大查看' : ' · 查看文本')))));
+              : (item.name.split('.').pop().toUpperCase() + (data.url ? ' · 放大查看' : data.download ? ' · 下载归档' : ' · 查看文本')))));
         }),
         h('dialog',{ref:dialog,className:'ar-media-dialog',onClose:()=>setActive(null),
           onKeyDown:e => { if (selected?.url && ['ArrowLeft','ArrowRight'].includes(e.key)) switchPhoto(e.key === 'ArrowLeft' ? -1 : 1); }},
@@ -1817,7 +1901,7 @@ window.__ModuleLoader__.load({
         media.length || artifacts.length ? h('section', { key: 'artifacts', className: 'ar-timeline-report-section' },
           h('h4', null, '开发成果'),
           media.length ? h(ReportMedia,{report:r,media}) : h('ul', { className: 'ar-timeline-report-artifacts' },
-            artifacts.map((item, index) => h('li', { key: index }, h('code', { title: '历史文件未归档' }, fileName(item) + ' · 未归档'))))) : null,
+            artifacts.map((item, index) => h('li', { key: index }, h('code', { title: '历史文件未归档' }, fileName(item) + ' · 历史记录未包含归档凭据'))))) : null,
         h('section', {key:'tests',className:'ar-timeline-report-section'},
           h('h4',null,'测试与审计'),
           h('p',null,stage.tests?.length ? '执行器自报 · ' + stage.tests.map(t => t.command + ' (' + (t.exitCode ?? '无退出码') + ')').join('、') : '未提供执行器测试结果'),
@@ -2146,6 +2230,7 @@ window.__ModuleLoader__.load({
           void changePlan('adjust',String(new FormData(event.currentTarget).get('instruction')).trim());
         }},h('input',{className:'ar-input',name:'instruction',required:true,placeholder:'描述如何调整当前方案',maxLength:8000}),h('button',{type:'submit',disabled:busy,className:'ar-bind-confirm-btn'},'提交调整')) : null,
         button('查看路线图',openProjectRoadmap),button('调整方案',()=>setAdjusting(!adjusting)),button('确认方案',()=>changePlan('confirm')),button('确认并开始开发',()=>changePlan('start')))
+        : isController && state.planning?.status==='generating' ? h('div',{className:'ar-plan-dock',role:'status'},planningProgressLabel(state.planning))
         : isController && state.planning?.status==='failed' ? h('div',{className:'ar-plan-dock'},state.planning.error,button('重新尝试',()=>changePlan('retry'))) : null;
       const delta=isController && state.changes?.draft;
       const applyChange=async(action,edits)=>{
@@ -2242,7 +2327,7 @@ window.__ModuleLoader__.load({
         const timer = setInterval(() => {
           // A modal form owns the user's unsaved text: do not replace its DOM
           // until the dialog closes. A drawer without a dialog can live-update.
-          if (busyRef.current || dragRef.current || uiRef.current.dialog || document.hidden) return;
+          if (dragRef.current || document.hidden || ((busyRef.current || uiRef.current.dialog) && !uiRef.current.dialog?.loading)) return;
           const activeEl = document.activeElement;
           if (activeEl?.closest?.('.ar-root') && ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeEl.tagName)) return;
           void load();
@@ -2287,12 +2372,17 @@ window.__ModuleLoader__.load({
           // topology or an actual viewport resize gets a fresh auto-fit.
           const fitKey = `${graphFitKey}::${Math.round(rect.width)}x${Math.round(rect.height)}`;
           if (fittedRef.current === fitKey) return;
-          const fitted = fitGraphView({ width: w, height: h }, rect.width, rect.height);
+          const fitted = savedGraphView(graphFitKey) || fitGraphView({ width: w, height: h }, rect.width, rect.height);
           fittedRef.current = fitKey;
-          setUi((prev) => ({ ...prev, view: { zoom: fitted.zoom, x: fitted.x, y: fitted.y } }));
+          setUi((prev) => ({ ...prev, view: { zoom: fitted.zoom, x: fitted.x, y: fitted.y, showAllDependencies:fitted.showAllDependencies, manualOrder:fitted.manualOrder } }));
         };
         return bindGraphResize(host, fit);
       }, [graphFitKey]);
+
+      useEffect(() => {
+        if (!busyRef.current && uiRef.current.dialog?.loading && data?.planning?.status !== 'generating')
+          setUi(prev => ({...prev,dialog:data?.autoPlan ? {type:'auto-plan',loading:false} : null}));
+      }, [data?.planning?.status]);
 
       useEffect(() => {
         const onKey = (event) => {
@@ -2442,6 +2532,12 @@ window.__ModuleLoader__.load({
             });
             break;
           }
+          case 'auto-plan-progress': setUi(prev => ({...prev,dialog:{type:'auto-plan',loading:true}})); break;
+          case 'cancel-running-plan': {
+            if (!data?.planning?.id) break;
+            void rpc('cancelAutoPlan', {planId:data.planning.id}).then(() => load()).catch(error => notify('error',error.message));
+            break;
+          }
           case 'auto-plan-open': setUi((prev) => ({ ...prev, autoPlanHidden: [], dialog: { type: 'auto-plan', loading: false } })); break;
           case 'auto-plan-remove': {
             const card = target.closest('[data-plan-module]');
@@ -2553,14 +2649,35 @@ window.__ModuleLoader__.load({
             } catch (error) { notify('error', error?.message || String(error)); }
             break;
           }
-          case 'zoom-in': setUi((prev) => ({ ...prev, view: { ...prev.view, zoom: clamp((prev.view.zoom || 1) * 1.18, 0.35, 2.4) } })); break;
-          case 'zoom-out': setUi((prev) => ({ ...prev, view: { ...prev.view, zoom: clamp((prev.view.zoom || 1) / 1.18, 0.35, 2.4) } })); break;
+          case 'layout-edit': setUi(prev=>({...prev,view:{...prev.view,editLayout:!prev.view.editLayout}})); break;
+          case 'layout-reset': {
+            const view = {...uiRef.current.view,manualOrder:undefined};
+            savedGraphView(graphFitKey,view); setUi(prev=>({...prev,view})); break;
+          }
+          case 'layout-move-up': case 'layout-move-down': {
+            const cards = [...rootRef.current.querySelectorAll('[data-branch-card]')].sort((a,b)=>Number(a.dataset.layoutLayer)-Number(b.dataset.layoutLayer) || a.offsetTop-b.offsetTop);
+            const i = cards.findIndex(card=>card.dataset.branchCard===branchId);
+            const j = i+(action==='layout-move-up'?-1:1);
+            if (i<0 || !cards[j] || cards[i].dataset.layoutLayer!==cards[j].dataset.layoutLayer) break;
+            [cards[i],cards[j]]=[cards[j],cards[i]];
+            const view = {...uiRef.current.view,manualOrder:cards.map(card=>card.dataset.branchCard)};
+            savedGraphView(graphFitKey,view);setUi(prev=>({...prev,view}));break;
+          }
+          case 'toggle-dependencies': {
+            const view = {...uiRef.current.view,showAllDependencies:!uiRef.current.view.showAllDependencies};
+            savedGraphView(graphFitKey,view); setUi(prev => ({...prev,view})); break;
+          }
+          case 'zoom-in': case 'zoom-out': {
+            const view = {...uiRef.current.view,zoom:clamp(uiRef.current.view.zoom * (action === 'zoom-in' ? 1.18 : 1/1.18),0.25,2.4)};
+            savedGraphView(graphFitKey,view); setUi(prev => ({...prev,view})); break;
+          }
           case 'fit-graph': {
             const vp = document.querySelector('[data-graph-viewport]');
             const w = Number(vp?.dataset.layoutWidth || 1120), h = Number(vp?.dataset.layoutHeight || 420);
             const rect = vp?.getBoundingClientRect();
             const fitted = rect ? fitGraphView({ width: w, height: h }, rect.width, rect.height) : { zoom: 1, x: 0, y: 0 };
-            setUi((prev) => ({ ...prev, view: { zoom: fitted.zoom, x: fitted.x, y: fitted.y } }));
+            const view = {...uiRef.current.view,zoom:fitted.zoom,x:fitted.x,y:fitted.y};
+            savedGraphView(graphFitKey,view); setUi(prev => ({...prev,view}));
             break;
           }
           case 'reset-context':
@@ -2682,7 +2799,7 @@ window.__ModuleLoader__.load({
           case 'dismiss-toast': setToast(null); break;
           default: break;
         }
-      }, [act, closeDialog, data, load, notify, openBranch]);
+      }, [act, closeDialog, data, load, notify, openBranch, graphFitKey]);
 
       const handleSubmit = useCallback((event) => {
         const form = event.target;
@@ -3010,8 +3127,9 @@ window.__ModuleLoader__.load({
         const drag = dragRef.current;
         if (!drag || drag.pointerId !== event.pointerId) return;
         dragRef.current = null;
-        setUi((prev) => ({ ...prev, view: { ...prev.view, x: drag.x, y: drag.y } }));
-      }, []);
+        const view = {...uiRef.current.view,x:drag.x,y:drag.y};
+        savedGraphView(graphFitKey,view); setUi(prev => ({...prev,view}));
+      }, [graphFitKey]);
 
       useEffect(() => {
         const root = rootRef.current; if (!root) return undefined;
@@ -3023,14 +3141,16 @@ window.__ModuleLoader__.load({
           const cx = event.clientX - rect.left, cy = event.clientY - rect.top;
           setUi((prev) => {
             const old = prev.view.zoom || 1;
-            const zoom = clamp(old * (event.deltaY < 0 ? 1.1 : 0.91), 0.35, 2.4);
+            const zoom = clamp(old * (event.deltaY < 0 ? 1.1 : 0.91), 0.25, 2.4);
             const ratio = zoom / old;
-            return { ...prev, view: { zoom, x: cx - (cx - prev.view.x) * ratio, y: cy - (cy - prev.view.y) * ratio } };
+            const view = {...prev.view,zoom,x:cx-(cx-prev.view.x)*ratio,y:cy-(cy-prev.view.y)*ratio};
+            savedGraphView(graphFitKey,view);
+            return {...prev,view};
           });
         };
         root.addEventListener('wheel', onWheel, { passive: false });
         return () => root.removeEventListener('wheel', onWheel);
-      }, [data ? 1 : 0]);
+      }, [data ? 1 : 0, graphFitKey]);
 
       useEffect(() => {
         // The selector lives in dangerouslySetInnerHTML. React's synthetic
@@ -3061,20 +3181,20 @@ window.__ModuleLoader__.load({
       __test: {
         STAGE_REPORT_DEFINITION, reportPresentation, StageReportTimelineNode, ReportMedia, renderGraph, RoadmapPanel, ProjectPill,
         renderUnboundRoadmap,
-        layoutGraph, dependencyEdgeMarkup, topologyEdgeRoute, fitGraphView, bindGraphResize,
-        TOPOLOGY_METRICS: { CARD_W, CARD_H, COL_GAP, ROW_GAP, GRAPH_PAD, HUB_W, HUB_H, HUB_GAP, MILESTONE_W, MILESTONE_GAP },
+        layoutGraph, dependencyEdgeMarkup, topologyEdgeRoute, fitGraphView, bindGraphResize, savedGraphView,
+        TOPOLOGY_METRICS: { CARD_W, CARD_H, COL_GAP, ROW_GAP, GRAPH_PAD, HUB_W, HUB_H, HUB_GAP, MILESTONE_W, MILESTONE_GAP, DETOUR_LANE_STEP },
         BROWSE_UI_RESET, createRoadmapStateGate, bindRoadmapDomChange, roadmapStatePath, readStoredBrowseRoot, rememberBrowseRoot,
       },
       apply(ctx) {
         ensureStyles();
         try { BRIDGE.sessions = ctx.get('sessions'); } catch { /* optional DSH service */ }
         try { BRIDGE.uiWorkspace = ctx.get('uiWorkspace'); } catch { /* optional DSH service */ }
-        // Prototype: project durable ignorable plugin records into the native
+        // Project durable ignorable plugin records into the native
         // conversation timeline. No assistant/user message is created here.
         try {
           const ui = ctx.uiConversation || (typeof ctx.get === 'function' ? ctx.get('uiConversation') : null);
           ui?.events?.register?.(STAGE_REPORT_DEFINITION);
-        } catch { /* older host: leave the prototype unavailable */ }
+        } catch { /* older host: keep the durable report available in the roadmap */ }
         ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
           name: 'sidebar.panellist', id: PANEL_ID, order: 26, label: () => 'AI 路线图',
         }, SidebarIcon));

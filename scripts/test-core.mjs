@@ -287,6 +287,7 @@ test('Token regression: precise aggregate, partial usage and native per-call rec
   assert.deepEqual(measureRunUsage({},[],visible),{total:110,estimated:true,source:'incomplete'});
   const events=[{type:'assistant/message',data:{usage:{inputTokens:20,outputTokens:10}}},{type:'tool/result',data:{message:{content:'large file'}}},{type:'assistant/message',data:{usage:{inputTokens:500,outputTokens:2}}}];
   assert.deepEqual(measureRunUsage({},events,visible),{total:532,estimated:false,source:'session_events'});
+  assert.deepEqual(measureRunUsage({},[{type:'assistant/attempt',data:{usage:{inputTokens:10,cacheReadTokens:100,outputTokens:2}}},{type:'assistant/message',data:{usage:{inputTokens:20,cacheReadTokens:200,outputTokens:3}}}],visible),{total:335,estimated:false,source:'session_events'});
   assert.equal(measureRunUsage({},[...events,{type:'assistant/message',data:{}}],visible).estimated,true);
 });
 
@@ -2408,7 +2409,9 @@ test('Topology layout: longest prerequisite path assigns layers, independent ent
   }
   const routes = new Map(layout.edges.map((edge) => [`${edge.kind}:${edge.from}→${edge.to}`, edge]));
   assert.equal(routes.get('dependency:contract→consumer-a').route, 'adjacent');
-  assert.equal(routes.get('dependency:contract→join').route, 'detour', 'a prerequisite that skips a column uses a below-card bus');
+  assert.equal(routes.get('dependency:contract→join').suppressed, true, 'the direct edge is implied by other prerequisites');
+  assert.equal(layoutGraph(list, 2, { showAllDependencies: true }).edges.find(edge => edge.kind === 'dependency' && edge.from === 'contract' && edge.to === 'join').route,
+    'detour', 'a visible prerequisite that skips a column uses a below-card bus');
   assert.equal(routes.get('fork:contract→legacy-fork').kind, 'fork', 'parentId stays a lineage edge, never a functional prerequisite');
   assert.equal(routes.has('dependency:contract→legacy-fork'), false);
   assert.ok(layout.routeBottom > Math.max(...Array.from(layout.positions.values(), (item) => item.y + M.CARD_H)));
@@ -2419,6 +2422,26 @@ test('Topology layout: longest prerequisite path assigns layers, independent ent
   assert.equal(layout.edges.some((edge) => edge.lane !== null && deliveryLanes.has(edge.lane)), false, 'dependency detours and quick delivery routes never share a lane');
   const moved = layoutGraph(list.map((item) => ({ ...item, title: `${item.title}（状态刷新）`, status: 'completed', progress: 100 })), 2);
   for (const [id, position] of layout.positions) assert.deepEqual(moved.positions.get(id), position, 'status/title polling does not move the graph');
+});
+
+test('Topology routing: simplify implied dependency lines without changing the graph', async () => {
+  const source = await readFile(new URL('../client/client.js', import.meta.url), 'utf8');
+  let spec;
+  new Function('window', source)({ __ModuleLoader__: { load(value) { spec = value; } } });
+  const rendering = { createElement() {}, useState(value) { return [value, () => {}]; }, useEffect() {}, useRef(value) { return { current: value }; }, useCallback(fn) { return fn; } };
+  const { layoutGraph, dependencyEdgeMarkup } = spec.factory(() => rendering).__test;
+  const branch = (id, ids = []) => ({ id, title: id, dependencies: ids.map(id => ({ id })) });
+  const branches = [branch('a'), branch('b', ['a']), branch('c', ['a', 'b']), branch('d', ['a', 'b'])];
+  const simple = layoutGraph(branches);
+  const full = layoutGraph(branches, 0, { showAllDependencies: true });
+  assert.equal(simple.edges.length, full.edges.length, 'scheduling edges are preserved');
+  assert.equal(simple.edges.filter(e => e.suppressed).length, 2);
+  assert.equal(dependencyEdgeMarkup(branches, simple).length, 3);
+  assert.equal(dependencyEdgeMarkup(branches, full).length, 5);
+  assert.notEqual(simple.edges.find(e => e.from === 'b' && e.to === 'c').fromOffset,
+    simple.edges.find(e => e.from === 'b' && e.to === 'd').fromOffset);
+  const cyclic = layoutGraph([branch('a', ['b']), branch('b', ['a'])]);
+  assert.equal(cyclic.edges.filter(e => e.suppressed).length, 0, 'cycles remain visible');
 });
 
 test('Topology routing: hand-edited cycles stay visible and exception lanes avoid every node', async () => {
@@ -2442,7 +2465,7 @@ test('Topology routing: hand-edited cycles stay visible and exception lanes avoi
     assert.equal(geometry.route, edge.route);
     assert.match(geometry.d, /^M /);
     if (edge.route === 'loop') {
-      const laneY = layout.routeBottom + edge.lane * 12;
+      const laneY = layout.routeBottom + edge.lane * M.DETOUR_LANE_STEP;
       assert.ok(laneY > contentBottom, 'exception loop stays below the whole card band');
       assert.match(geometry.d, new RegExp(` ${laneY}`), 'the routed path reaches its own lane');
     }
@@ -2724,7 +2747,7 @@ function mountRoadmapHttpPlugin(root, registryFile, services = {}, registered = 
     logger: { info() {}, warn() {}, error() {}, debug() {} },
     tools: { register(definition) { registered[definition.name] = definition; return definition; } },
     on(name, handler) { if (name === 'agent/pre-step') registered.preStep = handler; },
-    get(key) { return services[key]; },
+    get(key) { return services[key] ?? (key === 'sessions' ? { get: id => /^session-/.test(id) && id !== 'session-missing' ? {id} : undefined } : undefined); },
     inject(deps, callback) {
       if (!deps.includes('webServer')) return;
       callback({
@@ -2737,12 +2760,12 @@ function mountRoadmapHttpPlugin(root, registryFile, services = {}, registered = 
   };
   applyRoadmap(ctx, { root, registryFile });
   assert.ok(route, 'index.js should register its HTTP prefix with the web server');
-  assert.equal(route.auth, 'anonymous');
+  assert.equal(route.auth, 'required');
   assert.equal(route.path, '/ai-roadmap-api');
   return route;
 }
 
-async function requestRoadmapRoute(route, method, suffix, body = undefined) {
+async function requestRoadmapRoute(route, method, suffix, body = undefined, peer = {principal:{kind:'owner'}}) {
   const req = new EventEmitter();
   req.method = method;
   req.url = `${route.path}${suffix}`;
@@ -2756,7 +2779,7 @@ async function requestRoadmapRoute(route, method, suffix, body = undefined) {
         try { resolve({ status: this.status, body: JSON.parse(raw) }); } catch (error) { reject(error); }
       },
     };
-    Promise.resolve(route.handler(req, res)).catch(reject);
+    Promise.resolve(route.handler(req, res, peer)).catch(reject);
     queueMicrotask(() => {
       if (body !== undefined) req.emit('data', Buffer.from(JSON.stringify(body)));
       req.emit('end');
@@ -3226,6 +3249,8 @@ test('Contracts: only direct consumers, actual loader mismatch and merged eviden
   const source = "const VIEW_ORDER = ['tasks','focus','stats']; loader('src/modules/' + view)";
   assert.match(contractWarnings(context,[{source}])[0].reason,/todos.*timer.*tasks.*focus/);
   assert.deepEqual(contractWarnings(context,[{source:source.replace('tasks','todos').replace('focus','timer')}]),[]);
+  assert.deepEqual(contractWarnings(context,[{source:'基础目录 src/modules/core 提供公共契约；消费者自行建立各自目录'}]),[]);
+  assert.deepEqual(contractWarnings(context,[{source:"import {common} from 'src/modules/core/index.js';"}]),[]);
   const incoming = service._contractContextUnsafe(data,b).upstream[0];
   assert.deepEqual(incoming.changedFiles,['src/app.js']);
   assert.match(incoming.contract,/register/);
@@ -3839,4 +3864,166 @@ test('Incremental: bound main tool and conversation card share approved data wit
     await mkdir(path.join(root,'.ai-roadmap','artifacts',artifactSegment(b.id),'run'),{recursive:true});
     await assert.rejects(tool({...revisionOf(pending),action:'undo',confirmed:true}),/归档成果/);
   } finally {await cleanup(root);}
+});
+
+test('Alpha.2 HTTP: owner authentication, removed prototype operations and unknown session/project are rejected', async () => {
+  const root = await makeProject();
+  const other = await makeProject();
+  try {
+    const route = mountRoadmapHttpPlugin(root,path.join(root,'test-index.json'));
+    for (const [peer, status] of [[null,401],[{principal:{kind:'guest'}},403],[{principal:{kind:'owner'},signal:{aborted:true}},401]]) {
+      assert.equal((await requestRoadmapRoute(route,'GET','/state',undefined,peer)).status,status);
+      assert.equal((await requestRoadmapRoute(route,'POST','/rpc',{action:'initializeProject',projectRoot:root,input:{title:'禁止写入'}},peer)).status,status);
+    }
+    assert.equal(await exists(path.join(root,'.ai-roadmap','goal.json')),false);
+    for (const action of ['appendStageReportPrototype','prototypeSessions','prototypeInspectSession'])
+      assert.equal((await requestRoadmapRoute(route,'POST','/rpc',{action,input:{}})).status,404);
+    const unknown = await requestRoadmapRoute(route,'GET','/state?projectRoot='+encodeURIComponent(other));
+    assert.equal(unknown.status,404);
+    assert.equal((await requestRoadmapRoute(route,'GET','/state?sessionId=session-missing')).status,404);
+    assert.equal((await requestRoadmapRoute(route,'POST','/rpc',{action:'initializeProject',projectRoot:root,input:{title:'安全验收'}})).status,200);
+    assert.equal((await requestRoadmapRoute(route,'GET','/state?projectRoot='+encodeURIComponent(root)+'&projectId='+projectId(other))).status,409);
+    assert.equal((await requestRoadmapRoute(route,'POST','/rpc',{action:'bindConversation',projectRoot:root,input:{targetSessionId:'session-missing'}})).status,404);
+    assert.equal((await requestRoadmapRoute(route,'GET','/state?projectRoot='+encodeURIComponent(root))).status,200);
+  } finally { await cleanup(root); await cleanup(other); }
+});
+
+test('Alpha.2 metadata: prevent project JSON hardlink and nested junction escapes', async () => {
+  const root = await makeProject();
+  const other = await makeProject();
+  try {
+    const service = new RoadmapService({root});
+    const otherService = new RoadmapService({root:other});
+    await service.setGoal({title:'本项目'});
+    await otherService.setGoal({title:'隔离项目'});
+    const otherGoal = path.join(other,'.ai-roadmap','goal.json');
+    const before = await readFile(otherGoal);
+    const localGoal = path.join(root,'.ai-roadmap','goal.json');
+    await rm(localGoal); await link(otherGoal,localGoal);
+    await assert.rejects(service.getState(),/路径不安全/);
+    await assert.rejects(service.setGoal({title:'拒绝覆盖'}),/路径不安全/);
+    assert.deepEqual(await readFile(otherGoal),before);
+    await rm(localGoal);
+    const {symlink} = await import('node:fs/promises');
+    const redirected = path.join(root,'.ai-roadmap','sessions');
+    await rm(redirected,{recursive:true,force:true});
+    await symlink(path.join(other,'.ai-roadmap'),redirected,process.platform==='win32'?'junction':'dir');
+    await assert.rejects(service._readJson(path.join(redirected,'goal.json')),/路径不安全/);
+  } finally { await cleanup(root); await cleanup(other); }
+});
+
+test('Alpha.2 archives: dedicated screenshot discovery, clear failures and PDF persistence', async () => {
+  const root = await makeProject();
+  try {
+    const wt = path.join(root,'.ai-roadmap','worktrees','b-archive');
+    const branch = {id:'b-archive',worktreePath:wt};
+    const node = {id:'n1',run:{runId:'run-archive',captureDir:'.ai-roadmap/captures/run-archive'}};
+    await mkdir(path.join(wt,node.run.captureDir),{recursive:true});
+    await writeFile(path.join(wt,node.run.captureDir,'proof.png'),pixel);
+    const pdf = Buffer.from('%PDF-1.4\n%%EOF\n');
+    await writeFile(path.join(wt,'report.pdf'),pdf);
+    const media = await archiveArtifacts(root,branch,node,['missing.txt','report.pdf'],new Set(['missing.txt','report.pdf']));
+    assert.equal(media[0].error,'未归档：源文件已缺失');
+    assert.equal(media[1].mime,'application/pdf');
+    assert.equal(media[2].mime,'image/png');
+    await rm(wt,{recursive:true});
+    const report = {branchId:branch.id,nodeId:node.id,runId:node.run.runId,media};
+    assert.equal((await readArtifact(root,report,media[1].id)).content,pdf.toString('base64'));
+    assert.equal((await readArtifact(root,report,media[2].id)).content,pixel.toString('base64'));
+  } finally { await cleanup(root); }
+});
+
+test('Alpha.2 planning: actual host stream usage, phase progress and cancellation signal', async () => {
+  const root = await makeProject();
+  const {services,plan} = initialFixture();
+  let signal;
+  const gate = deferred();
+  const service = new RoadmapService({root,...services});
+  try {
+    services.llm.stream = options => (async function* () {
+      signal = options.signal;
+      await gate.promise;
+      yield {type:'text-delta',text:JSON.stringify(plan)};
+      yield {type:'usage',usage:{inputTokens:10,cacheReadTokens:20,outputTokens:30,totalTokens:60}};
+      yield {type:'finish',reason:'stop'};
+    })();
+    const pending = service.generateAutoPlan({title:'进度验收',objective:'展示和核对进度'});
+    await waitFor(()=>signal,'host signal');
+    const state = await service.getState();
+    assert.equal(state.planning.progress.phase,'model');
+    assert.equal(state.planning.progress.modelCalls,1);
+    gate.resolve();
+    const draft = await pending;
+    assert.equal(draft.metrics.modelCalls,1);
+    assert.equal(draft.metrics.usage.cacheReadTokens,20);
+    assert.equal(draft.metrics.usage.totalTokens,60);
+    const cancelGate = deferred(); signal = null;
+    services.llm.stream = options => (async function*(){signal=options.signal; await cancelGate.promise; yield {type:'finish',reason:'aborted'};})();
+    const cancelling = service.generateAutoPlan({planId:draft.id,instruction:'调整标题'});
+    const rejected = assert.rejects(cancelling);
+    await waitFor(()=>signal,'cancel signal');
+    await service.cancelAutoPlan({planId:(await service.getState()).planning.id});
+    assert.equal(signal.aborted,true);
+    cancelGate.resolve(); await rejected;
+    assert.equal((await service.getState()).planning.status,'cancelled');
+  } finally { gate.resolve(); await cleanup(root); }
+});
+
+test('Alpha.2 topology: large fit and manual view persist by topology key', async () => {
+  let spec;
+  const stored = new Map();
+  new Function('window',await readFile(new URL('../client/client.js',import.meta.url),'utf8'))({__ModuleLoader__:{load(s){spec=s;}},localStorage:{getItem:k=>stored.get(k),setItem:(k,v)=>stored.set(k,v)}});
+  const {layoutGraph,fitGraphView,savedGraphView} = spec.factory(()=>({})).__test;
+  for (const count of [7,15,25]) {
+    const branches = Array.from({length:count},(_,i)=>({id:'b'+i,dependencies:i<3?[]:[{id:'b'+(i-3)},...(i>5?[{id:'b'+(i-5)}]:[])]}));
+    const layout=layoutGraph(branches);
+    assert.equal(layout.positions.size,count);
+    assert.ok(layout.layers.length>1 && layout.layers.some(layer=>layer.length>1));
+    const view=fitGraphView(layout,1400,750);
+    assert.ok(view.zoom>=0.25 && view.zoom<=1.15);
+  }
+  const manual={zoom:0.7,x:-100,y:30,showAllDependencies:true};
+  savedGraphView('alpha',manual); assert.deepEqual(savedGraphView('alpha'),manual);
+  assert.equal(savedGraphView('beta'),null);
+});
+
+
+test('Alpha.2 real planning regression: common sibling path does not invalidate independent consumer scopes',async()=>{
+  const root=await makeProject();const {services,plan,calls}=initialFixture();
+  try {
+    plan.modules[0].contract='共享接口位于 src/core/contracts.js，由下游各自调用';
+    plan.modules[1].firstNode.scope=['src/tasks/**'];
+    const service=new RoadmapService({root,...services});
+    const draft=await service.generateAutoPlan({title:'复现 TaskFlow',objective:'共享内核与独立模块'});
+    assert.equal(draft.modules.length,3);assert.equal(calls.length,1);
+    assert.equal(draft.modules[1].dependsOn[0],plan.modules[0].name);
+  }finally{await cleanup(root);}
+});
+
+
+test('Alpha.2 session admission: persisted main conversation can be read before its Agent resumes', async () => {
+  const root=await makeProject();let disposed=0;
+  try{
+    const route=mountRoadmapHttpPlugin(root,path.join(root,'test-index.json'),{
+      sessions:{get:()=>undefined},
+      sessionQuery:{async observeSession(id){if(id!=='session-persisted')throw new Error('missing');return {header:{id},[Symbol.dispose](){disposed++;}};}}
+    });
+    assert.equal((await requestRoadmapRoute(route,'GET','/state?sessionId=session-persisted')).status,200);
+    assert.equal(disposed,1);
+    assert.equal((await requestRoadmapRoute(route,'GET','/state?sessionId=session-missing')).status,404);
+  }finally{await cleanup(root);}
+});
+
+
+test('Alpha.2 manual card layout: reorder within a column, keep dependencies, restore the saved order',async()=>{
+  let spec;const storage=new Map();
+  new Function('window',await readFile(new URL('../client/client.js',import.meta.url),'utf8'))({__ModuleLoader__:{load(s){spec=s;}},localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)}});
+  const {layoutGraph,renderGraph,savedGraphView,TOPOLOGY_METRICS:M}=spec.factory(()=>({})).__test;
+  const branches=[{id:'root',title:'前置',dependencies:[]},{id:'a',title:'并行甲',dependencies:[{id:'root'}]},{id:'b',title:'并行乙',dependencies:[{id:'root'}]},{id:'join',title:'汇合',dependencies:[{id:'a'},{id:'b'}]}].map(b=>({...b,gitBranch:'feat/'+b.id,goal:b.title,version:'v',nodes:[],acceptance:{status:'not_started',estimatedProgress:0}}));
+  const before=layoutGraph(branches);const order=before.layers.flat();[order[1],order[2]]=[order[2],order[1]];
+  savedGraphView('qa-topology',{zoom:0.8,x:12,y:24,manualOrder:order});const restored=savedGraphView('qa-topology');
+  const moved=layoutGraph(branches,0,restored);assert.deepEqual(moved.layers[1],before.layers[1].slice().reverse());assert.equal(moved.layerOf.get('join'),2);
+  assert.equal(moved.positions.get('a').x,moved.positions.get('b').x);assert.ok(Math.abs(moved.positions.get('a').y-moved.positions.get('b').y)>=M.CARD_H+M.ROW_GAP-0.01);
+  const html=renderGraph({goal:{title:'手动布局测试'},progress:{percent:0},currentVersionId:'v',currentVersion:{id:'v',status:'active',label:'v1'},modules:[],branches},{...restored,editLayout:true});
+  assert.match(html,/data-action="layout-move-up"/);assert.match(html,/data-action="layout-reset"/);
 });

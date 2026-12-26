@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, stat, realpath } from 'node:fs/promises';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -43,6 +43,9 @@ export const name = 'ai-roadmap';
 export const inject = ['tools'];
 
 const API_PREFIX = '/ai-roadmap-api';
+const RPC_ACTIONS = new Set([
+  'addNode', 'approveNode', 'auditNode', 'bindConversation', 'cancelAutoPlan', 'changePlan', 'chooseProjectDirectory', 'clearController', 'coldRestart', 'confirmAutoPlan', 'confirmMerge', 'continueStage', 'createBranch', 'createVersion', 'deferStageReport', 'dismissProjectConflict', 'dispatchNode', 'generateAutoPlan', 'getArtifact', 'getDiff', 'getScopeRepairPreview', 'initializeProject', 'listBranchChanges', 'markReportsRead', 'openProjectFolder', 'postBranchMessage', 'previewMerge', 'recordTestEvidence', 'refreshBranchSummary', 'renameProject', 'repairNodeScope', 'requestStageRevision', 'resetContext', 'routeRequirements', 'saveModule', 'saveStagePromptDraft', 'selectProject', 'selectVersion', 'setAuditPolicy', 'setBranchModel', 'setController', 'setGoal', 'unbindConversation', 'updateBranch',
+]);
 const STATUS = { pending: '待开始', running: '执行中', review: '待审查', done: '已验收', blocked: '受阻' };
 
 function getService(ctx, service) {
@@ -159,11 +162,6 @@ function neutralRoadmapState() {
   };
 }
 
-function titleList(state) {
-  if (!state.goal) return '尚未设置总目标';
-  return state.branches.map((branch) => `[${branch.id}] ${branch.title}（${branch.status}）→ ${branch.displayNextTarget}`).join('\n') || '尚无分支';
-}
-
 import { executorGuard } from './lib/executor-policy.js';
 
 export function apply(ctx, config = {}) {
@@ -236,9 +234,10 @@ export function apply(ctx, config = {}) {
     if (!session) return null;
     const runtime = path.join(path.dirname(process.execPath), 'resources', 'app.asar', 'dsh', 'node_modules',
       '@deepseek-ai', 'dsh-session-store', 'lib', 'index.js');
-    const { appendPluginRecord } = await import(pathToFileURL(runtime).href);
+    const { appendPluginRecord } = await import('@deepseek-ai/dsh-session-store').catch(() => import(pathToFileURL(runtime).href));
     // Check immediately before the synchronous append, even across hot reloads.
-    if (typeof session.ownEvents !== 'function') return null;
+    if (typeof session.ownEvents !== 'function' || await registry?._readBinding(sessionId) !== record.projectRoot ||
+        (await registry?.getController(record.projectRoot))?.sessionId !== sessionId) return null;
     const events = typeof session.ownEvents === 'function' ? session.ownEvents() : [];
     const own = events.find((event) => event.type === 'plugin:ai-roadmap/stage-report' && event.ignorable === true && event.data?.reportId === record.id);
     if (own) return own.seq;
@@ -261,6 +260,26 @@ export function apply(ctx, config = {}) {
 
   function workspaceForSessionId(sessionId) {
     return workspaceRootFor(liveAgentForSession(sessionId));
+  }
+
+  async function validateSession(sessionId) {
+    if (sessionId == null) return;
+    if (typeof sessionId !== 'string' || !/^session-[a-zA-Z0-9_-]{1,200}$/.test(sessionId))
+      throw new RoadmapError('BAD_REQUEST', '无效的主对话 ID');
+    const store = getService(ctx, 'sessions');
+    if (executorIds.has(sessionId)) throw new RoadmapError('NOT_FOUND', '执行 Agent 不能作为主对话');
+    if (liveAgentForSession(sessionId) || store?.get?.(sessionId) || await initRegistry().workspaceForSession(sessionId)) return;
+    // A restarted host may not have loaded the conversation into its live
+    // registry yet. Resolve the exact durable Session through DSH's own query
+    // service. Do not enumerate the corpus or infer identity from local files.
+    const query = getService(ctx, 'sessionQuery');
+    let observation;
+    try {
+      observation = await query?.observeSession?.(sessionId);
+      if (observation?.header?.id === sessionId) return;
+    } catch { /* missing or inaccessible persisted session */ }
+    finally { observation?.[Symbol.dispose]?.(); }
+    throw new RoadmapError('NOT_FOUND', '指定的 DSH 对话不存在');
   }
 
   function initRegistry() {
@@ -308,10 +327,9 @@ export function apply(ctx, config = {}) {
     try {
       const root = await manager._readBinding(sid);
       if (root) {
-        await checkProject(root);
-        const service = manager.get(root);
-        const goal = await service._loadGoal();
-        const { data } = await service._loadBranches();
+        const metadata = await checkProject(root);
+        const goal = metadata.goal;
+        const data = metadata.branches ?? {branches:[]};
         if (root === await manager._readBinding(sid)) {
           const active = data.branches.filter(b => b.status !== 'archived');
           message = JSON.stringify({ projectId: projectId(root), projectRoot: root, goal: goal?.title || '', branches: active.slice(0, 30).map(b => ({ id:b.id, title:b.title, gitBranch:b.gitBranch, status:b.status })) });
@@ -322,8 +340,9 @@ export function apply(ctx, config = {}) {
     if (signal?.aborted) return decision;
     const source = { kind: 'ai-roadmap-context', form: 'snapshot', sections: [{ name: 'ai-roadmap-context', text: message }] };
     const previous = decision.messages?.findLast(item => item.source?.kind === source.kind);
-    if (previous?.source?.sections?.[0]?.text === message) return decision;
-    return { ...decision, messages: [...(decision.messages || []), { id: randomUUID(), role: 'user', source, content: [{ type: 'text', text: '<system-reminder>\n' + message + '\n</system-reminder>' }] }] };
+    const otherMessages = (decision.messages || []).filter(item => item.source?.kind !== source.kind);
+    if (previous?.source?.sections?.[0]?.text === message && otherMessages.length === decision.messages.length - 1) return decision;
+    return { ...decision, messages: [...otherMessages, { id: randomUUID(), role: 'user', source, content: [{ type: 'text', text: '<system-reminder>\n' + message + '\n</system-reminder>' }] }] };
   }, { prepend: true });
 
   function withRoadmap(roadmap, fn) {
@@ -354,7 +373,11 @@ export function apply(ctx, config = {}) {
     // the explicit "create a new project for this chat" exception.
     if (!creating && !isState && !binding)
       throw new RoadmapError('CONFLICT','当前对话暂不关联项目，不能执行项目写入或规划。请先在项目关联选择器显式选择已有项目。');
-    if (args.projectRoot) await checkProject(args.projectRoot,args.projectId);
+    if (isState && (!binding || (args.projectRoot && normalizeRoot(args.projectRoot) !== binding))) {
+      return output('当前对话暂不关联所请求项目。工具仅可读取本对话已关联项目，请通过项目关联选择器明确选择。');
+    }
+    if (!creating && executorIds.has(execSessionId)) throw new RoadmapError('CONFLICT','执行 Agent 不能操作主对话路线图');
+    if (args.projectRoot && (creating || normalizeRoot(args.projectRoot) === binding)) await checkProject(args.projectRoot,args.projectId);
     const resolved = await manager.resolve({
       sessionId: execSessionId, projectRoot: args.projectRoot || null, workspaceRoot: execWorkspace,
       forWrite: definition.name !== 'roadmap_state', confirmSwitch: false, allowUnboundInitialize: creating,
@@ -398,8 +421,8 @@ export function apply(ctx, config = {}) {
         properties: {
           ...definition.properties,
           projectId: { type:'string', description:'目标项目 ID，须与目录匹配' },
-          projectRoot: { type: 'string', description: '可选：项目根目录。与当前会话已绑定项目不同且要写入时，必须先让用户确认，再传 confirmSwitch=true。' },
-          confirmSwitch: { type: 'boolean', description: '仅当用户确认切换到 projectRoot 指定项目时传 true。' },
+          projectRoot: { type: 'string', description: definition.name === 'roadmap_initialize_project' ? '用户明确选择的独立绝对目录' : '可省略，默认使用当前对话已绑定项目；不得指定其他项目' },
+          ...(definition.name === 'roadmap_initialize_project' ? {confirmSwitch: { type: 'boolean', description: '仅用户明确确认解除原关联并独立立项后传 true' }} : {}),
         },
         ...(definition.required?.length ? { required: definition.required } : {}),
       },
@@ -424,7 +447,7 @@ export function apply(ctx, config = {}) {
       const state = await getRoadmap().getState();
       const draft=state.changes?.draft;
       const message=draft ? '待确认差异 '+draft.summary+' · planId '+draft.id+' · revision '+draft.revision : '';
-      return message+'\n'+stateText(state) + '\n' + state.projectId + ' ' + planSummary(state);
+      return state.autoPlan ? planSummary(state) : [message,stateText(state),state.projectId].filter(Boolean).join('\n');
     },
   });
 
@@ -452,7 +475,7 @@ export function apply(ctx, config = {}) {
 
   registerTool({
     name: 'roadmap_create_branch',
-    description: '在主对话中开一条并行路线分支，或在已有分支下分叉。会创建独立的 Git 分支和 worktree；parentId 不传表示从主线创建一个顶层分支。',
+    description: '在主对话中开一条并行路线分支，或在已有分支下分叉。只保存逻辑分支，首次派发创建 Git 分支和 worktree；parentId 不传表示从主线派生。',
     properties: {
       title: { type: 'string', description: '分支标题' },
       goal: { type: 'string', description: '这个分支要达成的目标' },
@@ -464,7 +487,7 @@ export function apply(ctx, config = {}) {
     required: ['title', 'goal'],
     async run(args) {
       const branch = await getRoadmap().createBranch({ ...args });
-      return `已创建分支 [${branch.id}] ${branch.title}，Git 分支 ${branch.gitBranch}，worktree：${branch.worktreePath}。已有分支：${await titleList(await getRoadmap().getState())}`;
+      return `已创建逻辑分支 [${branch.id}] ${branch.title}，计划 Git 分支 ${branch.gitBranch}。首次派发时创建 worktree。`;
     },
   });
 
@@ -697,8 +720,8 @@ export function apply(ctx, config = {}) {
       if (['generate','adjust'].includes(args.action)) {
         if (args.action === 'adjust' && (!args.planId || !args.instruction?.trim())) throw new Error('调整需要 planId 和具体要求');
         const service = getRoadmap();
-        await service.generateAutoPlan(args);
-        return planSummary(await service.getState());
+        const autoPlan = await service.generateAutoPlan(args);
+        return planSummary({autoPlan,root:service.root,goal:{title:autoPlan.title}});
       }
       if (args.action === 'confirm') {
         if (!args.planId) throw new Error('确认 AI 方案前必须提供要确认的 planId，并确保用户已明确确认');
@@ -764,12 +787,12 @@ export function apply(ctx, config = {}) {
   // RoadmapService instance and the same serialized git queue.
   ctx.inject(['webServer'], (webCtx) => {
     webCtx.effect(() => webCtx.webServer.register({
-      kind: 'prefix', path: API_PREFIX, auth: 'anonymous',
-      handler: async (req, res) => { await handleHttp(req, res); },
+      kind: 'prefix', path: API_PREFIX, auth: 'required',
+      handler: async (req, res, peer) => { await handleHttp(req, res, peer); },
     }));
   });
 
-  async function handleHttp(req, res) {
+  async function handleHttp(req, res, peer) {
     const send = (status, payload) => {
       if (res.headersSent || res.writableEnded) return;
       const body = JSON.stringify(payload);
@@ -781,6 +804,9 @@ export function apply(ctx, config = {}) {
       res.end(body);
     };
     try {
+      // DSH admits the Peer after source and credential verification.
+      if (!peer || peer.signal?.aborted) return send(401, { ok: false, error: { code: 'UNAUTHENTICATED', message: '请登录 DSH 后重试' } });
+      if (peer.principal?.kind !== 'owner') return send(403, { ok: false, error: { code: 'FORBIDDEN', message: '路线图仅供宿主所有者使用' } });
       const url = new URL(req.url || '/', 'http://127.0.0.1');
       const tail = url.pathname.slice(API_PREFIX.length) || '/';
       if (req.method === 'GET' && tail === '/state') {
@@ -791,9 +817,12 @@ export function apply(ctx, config = {}) {
           projectRoot: url.searchParams.get('projectRoot') || null,
           workspaceRoot: url.searchParams.get('workspaceRoot') || null,
         };
-        if (!query.workspaceRoot && query.sessionId) query.workspaceRoot = workspaceForSessionId(query.sessionId);
+        await validateSession(query.sessionId);
+        if (query.projectRoot) await manager.requireKnownRoot(query.projectRoot, url.searchParams.get('projectId'));
+        query.workspaceRoot = workspaceForSessionId(query.sessionId);
         const boundRoot = query.sessionId ? await manager._readBinding(query.sessionId) : null;
         const resolved = await manager.resolve(query);
+        if (resolved.root) await checkProject(resolved.root);
         // An explicit projectRoot is a read-only browse selection, independent
         // of the conversation binding. Without one an unbound conversation
         // stays neutral; browsing must not expose other projects' full data.
@@ -824,7 +853,7 @@ export function apply(ctx, config = {}) {
         return;
       }
       const contentType = String(req.headers['content-type'] || '');
-      if (!contentType.includes('application/json')) {
+      if (contentType.split(';')[0].trim().toLowerCase() !== 'application/json') {
         send(415, { ok: false, error: { code: 'BAD_REQUEST', message: 'Content-Type 必须是 application/json' } });
         return;
       }
@@ -834,16 +863,22 @@ export function apply(ctx, config = {}) {
         send(400, { ok: false, error: { code: 'BAD_REQUEST', message: '请求体不是合法 JSON' } });
         return;
       }
-      const action = payload?.action;
-      const input = payload?.input && typeof payload.input === 'object' ? payload.input : {};
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload) || typeof payload.action !== 'string' ||
+          (payload.input != null && (typeof payload.input !== 'object' || Array.isArray(payload.input))))
+        throw new RoadmapError('BAD_REQUEST', '请求格式无效');
+      const action = payload.action;
+      if (!RPC_ACTIONS.has(action)) throw new RoadmapError('NOT_FOUND', '未知的路线图操作');
+      const input = payload.input || {};
       const manager = initRegistry();
       refreshServices();
       const context = { sessionId: payload?.sessionId || null, workspaceRoot: payload?.workspaceRoot || null, projectRoot: payload?.projectRoot || null };
       if (input.projectRoot && context.projectRoot && normalizeRoot(input.projectRoot) !== normalizeRoot(context.projectRoot))
         throw new RoadmapError('CONFLICT','请求项目目录不一致');
       context.projectRoot ||= input.projectRoot || null;
-      if (context.projectRoot && !BROWSE_READ_ACTIONS.has(action)) {
-        await checkProject(context.projectRoot,input.projectId);
+      await validateSession(context.sessionId);
+      if (context.projectRoot) {
+        if (action === 'initializeProject') await checkProject(context.projectRoot,input.projectId);
+        else await manager.requireKnownRoot(context.projectRoot,input.projectId);
         if (payload.projectId && payload.projectId !== input.projectId) await checkProject(context.projectRoot,payload.projectId);
       }
       if (action === 'initializeProject' && input.bindCurrent) {
@@ -851,7 +886,7 @@ export function apply(ctx, config = {}) {
         if (bound && bound !== context.projectRoot && payload.confirmCrossProject !== true)
           throw new RoadmapError('CROSS_PROJECT_CONFIRMATION','当前会话已有关联。请先明确解除关联或使用独立主对话。');
       }
-      if (!context.workspaceRoot && context.sessionId) context.workspaceRoot = workspaceForSessionId(context.sessionId);
+      context.workspaceRoot = workspaceForSessionId(context.sessionId);
       if (action === 'chooseProjectDirectory') {
         let selected = '';
         try { selected = await chooseNativeFolder(); } catch (error) { throw Object.assign(new Error(error.message || '无法打开系统文件夹选择器'), { status: 500, code: 'FOLDER_PICKER_FAILED' }); }
@@ -862,6 +897,8 @@ export function apply(ctx, config = {}) {
         const targetSession = String(input.targetSessionId || context.sessionId || '').trim();
         const targetRoot = input.projectRoot || context.projectRoot;
         if (!targetSession || !targetRoot) throw Object.assign(new Error('绑定主对话需要会话与项目根目录'), { status: 400, code: 'BAD_REQUEST' });
+        await validateSession(targetSession);
+        await manager.requireKnownRoot(targetRoot, input.projectId);
         await manager.bindSession(targetSession, targetRoot, { title: input.title });
         manager.setSelected(targetRoot);
         manager.clearPendingConflict(targetSession);
@@ -871,46 +908,10 @@ export function apply(ctx, config = {}) {
       if (action === 'unbindConversation') {
         const targetSession = String(input.targetSessionId || context.sessionId || '').trim();
         if (!targetSession) throw Object.assign(new Error('解除绑定需要会话 id'), { status: 400, code: 'BAD_REQUEST' });
+        await validateSession(targetSession);
         const removed = await manager.unbindSession(targetSession, input.projectRoot || context.projectRoot || null);
         manager.clearPendingConflict(targetSession);
         send(200, { ok: true, data: { unbound: true, removed, sessionId: targetSession } });
-        return;
-      }
-      // Prototype-only: append one durable, ignorable plugin record to a
-      // dedicated test session, so the native conversation timeline can render
-      // it without creating a user/assistant message or waking a model.
-      if (action === 'appendStageReportPrototype') {
-        const sid = String(input.sessionId || context.sessionId || '').trim();
-        const store = getService(ctx, 'sessions') || ctx.sessions;
-        const session = sid && typeof store?.get === 'function' ? store.get(sid) : null;
-        if (!session) throw Object.assign(new Error('找不到指定的专用测试会话'), { status: 404, code: 'SESSION_NOT_FOUND' });
-        const runtime = path.join(path.dirname(process.execPath), 'resources', 'app.asar', 'dsh', 'node_modules',
-          '@deepseek-ai', 'dsh-session-store', 'lib', 'index.js');
-        const { appendPluginRecord } = await import(pathToFileURL(runtime).href);
-        const reportId = String(input.reportId || `proto-${Date.now()}`).slice(0, 100);
-        const report = input.report && typeof input.report === 'object' ? input.report : {};
-        const seq = appendPluginRecord(session, 'plugin:ai-roadmap/stage-report',
-          { ...report, schemaVersion: 1, prototype: true, reportId, at: report.at || new Date().toISOString() });
-        send(200, { ok: true, data: { seq, reportId, type: 'plugin:ai-roadmap/stage-report', prototype: true, sessionId: sid } });
-        return;
-      }
-      if (action === 'prototypeSessions') {
-        // Read-only helper for choosing a dedicated test conversation; never
-        // exposes or mutates message data.
-        const store = getService(ctx, 'sessions') || ctx.sessions;
-        const items = typeof store?.list === 'function' ? store.list() : [];
-        send(200, { ok: true, data: items.map((item) => ({ id: item.id, title: item.header?.title || null })).slice(-30) });
-        return;
-      }
-      if (action === 'prototypeInspectSession') {
-        const store = getService(ctx, 'sessions') || ctx.sessions;
-        const session = String(input.sessionId || context.sessionId || '').trim();
-        const live = store?.get?.(session);
-        if (!live) throw Object.assign(new Error('会话不存在'), { status: 404, code: 'SESSION_NOT_FOUND' });
-        const events = typeof live.ownEvents === 'function' ? live.ownEvents() : [];
-        send(200, { ok: true, data: { sessionId: session, count: events.length,
-          tail: events.slice(-4).map((event) => ({ seq: event.seq, type: event.type, ignorable: event.ignorable === true,
-            dataKeys: event.data && typeof event.data === 'object' ? Object.keys(event.data) : [], reportId: event.data?.reportId || null })) } });
         return;
       }
       const conversationBound = context.sessionId ? await manager._readBinding(context.sessionId) : null;
@@ -943,6 +944,8 @@ export function apply(ctx, config = {}) {
         }
       }
       const resolved = await manager.resolve(context);
+      if (!resolved.root) throw new RoadmapError('CONFLICT', '请明确选择项目');
+      await checkProject(resolved.root, input.projectId || payload.projectId);
       // Sending/reporting work never borrows an ambient "current" agent. Only
       // the project's persisted controller identity can receive its reports or
       // act as its parent. An offline/missing controller stays offline/missing;
@@ -952,6 +955,7 @@ export function apply(ctx, config = {}) {
       if (action === 'setController') {
         const targetSession = String(input.sessionId || context.sessionId || '').trim();
         if (!targetSession) throw Object.assign(new Error('设为总控需要明确选择一个对话'), { status: 400, code: 'BAD_REQUEST' });
+        await validateSession(targetSession);
         const controller = await manager.setController(targetSession, resolved.root, { title: input.title });
         manager.setSelected(resolved.root);
         send(200, { ok: true, data: { controller } });
@@ -980,8 +984,11 @@ export function apply(ctx, config = {}) {
       if (action === 'openProjectFolder') {
         const root = normalizeRoot(resolved.root);
         const target = normalizeRoot(input.target || root);
-        if (target !== root && !target.startsWith(root + path.sep)) throw Object.assign(new Error('只能打开当前项目内的目录'), { status: 400, code: 'BAD_REQUEST' });
-        launchFileManager(target);
+        const actual = await realpath(target);
+        const relative = path.relative(await realpath(root), actual);
+        if (path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep) || !(await stat(actual)).isDirectory())
+          throw new RoadmapError('BAD_REQUEST', '只能打开当前项目内的真实目录');
+        launchFileManager(actual);
         send(200, { ok: true, data: { opened: target } });
         return;
       }
@@ -989,6 +996,11 @@ export function apply(ctx, config = {}) {
         const state = await roadmap.getState();
         const branch = state.branches.find((item) => item.id === input.branchId);
         if (!branch || branch.archived) throw Object.assign(new Error('找不到这个分支'), { status: 404, code: 'NOT_FOUND' });
+        if (!roadmap._isMaterialized(branch)) {
+          send(200, { ok: true, data: { branchId: branch.id, title: branch.title, worktreePath: null, paths: [] } });
+          return;
+        }
+        await roadmap._assertWorktree(branch);
         const { statusEntries, diffStatus } = await import('./lib/git.js');
         const paths = new Set();
         try { for (const entry of await statusEntries(branch.worktreePath)) paths.add(entry.path); } catch { /* node may not be materialized yet */ }
@@ -1059,11 +1071,11 @@ function readBody(req, limit = 2 * 1024 * 1024) {
     req.on('data', (chunk) => {
       size += chunk.length;
       if (size > limit) {
-        reject(Object.assign(new Error('请求体过大'), { code: 'BAD_REQUEST' }));
-        req.destroy();
+        reject(Object.assign(new RoadmapError('BAD_REQUEST','请求体过大'), {status:413}));
+        chunks.length = 0;
         return;
       }
-      chunks.push(chunk);
+      if (size <= limit) chunks.push(chunk);
     });
     req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
     req.on('error', reject);
