@@ -1,8 +1,11 @@
+import { projectFiles, isVisiblePath } from './lib/project-files.js';
+import { health } from './lib/health.js';
+import { exportReport, metrics } from './lib/insights.js';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readFile, stat, realpath } from 'node:fs/promises';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { execFile, spawn } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { RoadmapService } from './lib/roadmap-service.js';
 import { ProjectRegistry, normalizeRoot, checkProject, projectId } from './lib/project-registry.js';
@@ -13,7 +16,7 @@ import { RoadmapError, toErrorPayload } from './lib/errors.js';
 // writes the project you are viewing and will not change bindings" prompt.
 // Everything else that writes a roadmap is guarded against the conversation's
 // bound project, independently of which project the roadmap is viewing.
-const BROWSE_READ_ACTIONS = new Set(['getArtifact', 'getScopeRepairPreview', 'listBranchChanges', 'openProjectFolder', 'selectProject']);
+const BROWSE_READ_ACTIONS = new Set(['projectFiles','projectHealth','projectMetrics','exportReport','getArtifact', 'getScopeRepairPreview', 'listBranchChanges', 'openProjectFolder', 'selectProject']);
 const EXPLICIT_ASSOCIATION_ACTIONS = new Set([
   'bindConversation', 'unbindConversation', 'setController', 'clearController', 'dismissProjectConflict',
 ]);
@@ -44,7 +47,7 @@ export const inject = ['tools'];
 
 const API_PREFIX = '/ai-roadmap-api';
 const RPC_ACTIONS = new Set([
-  'addNode', 'approveNode', 'auditNode', 'bindConversation', 'cancelAutoPlan', 'changePlan', 'chooseProjectDirectory', 'clearController', 'coldRestart', 'confirmAutoPlan', 'confirmMerge', 'continueStage', 'createBranch', 'createVersion', 'deferStageReport', 'dismissProjectConflict', 'dispatchNode', 'generateAutoPlan', 'getArtifact', 'getDiff', 'getScopeRepairPreview', 'initializeProject', 'listBranchChanges', 'markReportsRead', 'openProjectFolder', 'postBranchMessage', 'previewMerge', 'recordTestEvidence', 'refreshBranchSummary', 'renameProject', 'repairNodeScope', 'requestStageRevision', 'resetContext', 'routeRequirements', 'saveModule', 'saveStagePromptDraft', 'selectProject', 'selectVersion', 'setAuditPolicy', 'setBranchModel', 'setController', 'setGoal', 'unbindConversation', 'updateBranch',
+  'projectFiles','projectHealth','projectMetrics','exportReport','runLocalTests','addNode', 'approveNode', 'auditNode', 'bindConversation', 'cancelAutoPlan', 'changePlan', 'chooseProjectDirectory', 'clearController', 'coldRestart', 'confirmAutoPlan', 'confirmMerge', 'continueStage', 'createBranch', 'createVersion', 'deferStageReport', 'dismissProjectConflict', 'dispatchNode', 'generateAutoPlan', 'getArtifact', 'getDiff', 'getScopeRepairPreview', 'initializeProject', 'listBranchChanges', 'markReportsRead', 'openProjectFolder', 'postBranchMessage', 'previewMerge', 'recordTestEvidence', 'refreshBranchSummary', 'renameProject', 'repairNodeScope', 'requestStageRevision', 'resetContext', 'routeRequirements', 'saveModule', 'saveStagePromptDraft', 'selectProject', 'selectVersion', 'setAuditPolicy', 'setBranchModel', 'setController', 'setGoal', 'unbindConversation', 'updateBranch',
 ]);
 const STATUS = { pending: '待开始', running: '执行中', review: '待审查', done: '已验收', blocked: '受阻' };
 
@@ -76,11 +79,6 @@ function chooseNativeFolder() {
   });
 }
 
-function launchFileManager(target) {
-  const command = process.platform === 'win32' ? 'explorer.exe' : process.platform === 'darwin' ? 'open' : 'xdg-open';
-  const child = spawn(command, [target], { detached: true, stdio: 'ignore' });
-  child.unref();
-}
 
 function outputSchema() {
   return {
@@ -951,6 +949,15 @@ export function apply(ctx, config = {}) {
       // act as its parent. An offline/missing controller stays offline/missing;
       // callers can re-designate one explicitly (setController).
       const activeController = await manager.getController(resolved.root);
+      const scoped = ['getDiff','listBranchChanges','projectFiles','projectHealth','projectMetrics','exportReport','runLocalTests','approveNode','recordTestEvidence','confirmMerge','openProjectFolder'];
+      if (scoped.includes(action)) {
+        if (!context.sessionId || input.sessionId && input.sessionId !== context.sessionId ||
+            !context.projectRoot || input.projectId !== projectId(resolved.root) || resolved.root !== normalizeRoot(context.projectRoot))
+          throw new RoadmapError('CONFLICT','请从当前项目的有效对话重新打开。');
+        if (['approveNode','runLocalTests','recordTestEvidence','confirmMerge','exportReport'].includes(action) &&
+            (conversationBound !== resolved.root || activeController?.sessionId !== context.sessionId))
+          throw new RoadmapError('CONFLICT','请回到此项目的主对话操作。');
+      }
       const parent = activeController?.sessionId ? liveAgentForSession(activeController.sessionId) : null;
       if (action === 'setController') {
         const targetSession = String(input.sessionId || context.sessionId || '').trim();
@@ -986,9 +993,9 @@ export function apply(ctx, config = {}) {
         const target = normalizeRoot(input.target || root);
         const actual = await realpath(target);
         const relative = path.relative(await realpath(root), actual);
-        if (path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep) || !(await stat(actual)).isDirectory())
+        if (relative || path.relative(target, root) || path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep) || !(await stat(actual)).isDirectory())
           throw new RoadmapError('BAD_REQUEST', '只能打开当前项目内的真实目录');
-        launchFileManager(actual);
+        await projectFiles(roadmap,{...input,sessionId:context.sessionId,branchId:null,op:'open',path:'',editor:'explorer'});
         send(200, { ok: true, data: { opened: target } });
         return;
       }
@@ -1008,7 +1015,7 @@ export function apply(ctx, config = {}) {
         if (start) {
           try { for (const entry of await diffStatus(branch.worktreePath, start)) paths.add(entry.path); } catch { /* optional */ }
         }
-        send(200, { ok: true, data: { branchId: branch.id, title: branch.title, worktreePath: branch.worktreePath, paths: [...paths].sort() } });
+        send(200, { ok: true, data: { branchId: branch.id, title: branch.title, worktreePath: branch.worktreePath, paths: [...paths].filter(isVisiblePath).sort() } });
         return;
       }
       const data = await withRoadmap(roadmap, async () => {
@@ -1023,8 +1030,19 @@ export function apply(ctx, config = {}) {
           case 'setBranchModel': return roadmap.setBranchModel(input);
           case 'setAuditPolicy': return roadmap.setAuditPolicy(input);
           case 'auditNode': return roadmap.auditNode({ ...input, parent });
-          case 'approveNode': return roadmap.approveNode(input);
-          case 'recordTestEvidence': return roadmap.recordTestEvidence(input);
+          case 'projectFiles': return projectFiles(roadmap,{...input,sessionId:context.sessionId});
+          case 'projectMetrics': return metrics(await roadmap.getState());
+          case 'exportReport': return exportReport(roadmap,input,context.sessionId);
+          case 'projectHealth': {
+            const result=await health(roadmap);
+            const linked=conversationBound===resolved.root;
+            result.checks.push({id:'host',title:'DSH 接口',status:getService(ctx,'subagents')?'ok':'warning',detail:getService(ctx,'subagents')?'已通过宿主身份验证，分支执行接口可用':'分支执行服务尚未就绪'},
+              {id:'binding',title:'对话关联',status:linked?'ok':'warning',detail:linked?'已关联当前项目':'仅浏览，不改变主对话'});
+            return result;
+          }
+          case 'runLocalTests': return roadmap.runLocalTests({...input,requireBinding:true});
+          case 'approveNode': return roadmap.approveNode({...input,requireBinding:true});
+          case 'recordTestEvidence': return roadmap.recordTestEvidence({...input,requireBinding:true});
           case 'refreshBranchSummary': return roadmap.refreshBranchSummary({ ...input, parent });
           case 'coldRestart': return roadmap.coldRestart({ ...input, parent });
           case 'resetContext': return roadmap.resetContext({ ...input, parent });

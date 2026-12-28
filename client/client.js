@@ -228,7 +228,7 @@ window.__ModuleLoader__.load({
     ]);
     const BROWSE_UI_RESET = {
       drawerId: null, drawerTab: 'overview', dialog: null, view: { zoom: 1, x: 0, y: 0 },
-      composerModel: '', outlineOpen: false, autoPlanHidden: [],
+      composerModel: '', page:'map',initial:null,health:null,outlineOpen: false, autoPlanHidden: [],
     };
     function rememberBrowseRoot(root) {
       const next = String(root || '').trim();
@@ -1038,6 +1038,7 @@ window.__ModuleLoader__.load({
             <span class="ar-card-progress" role="progressbar" aria-label="预估进度（按阶段估算）" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}"><span class="ar-card-progress-track"><i style="width:${percent}%"></i></span><b>${percent}%</b><small>预估</small></span>
           </button>
           ${moveControls}
+          ${branch.materialized&&!merged&&!view.editLayout?`<button class="ar-fork-btn vg-card-files" data-action="vg-files" data-branch="${esc(branch.id)}">文件</button>`:""}
           ${!merged && !locked ? `<button type="button" class="ar-fork-btn" data-action="fork-branch" data-branch="${esc(branch.id)}" title="从这条分支分叉" aria-label="从「${esc(branch.title)}」分叉">⑂<span>分叉</span></button>` : ''}
         </div>`;
       }).join('');
@@ -1146,10 +1147,15 @@ window.__ModuleLoader__.load({
       } else if (node.status === 'review') {
         if (!node.scopeRepair && node.audit?.status === 'clean' && branch.acceptance?.status !== 'blocked') actions += `<button type="button" class="ar-btn ar-btn-primary ar-btn-small" data-action="review-approve" ${idAttrs}>验收并 Squash</button>`;
         actions += `<button type="button" class="ar-btn ar-btn-small" data-action="audit-node" ${idAttrs}>重新审计</button>`;
-        if (!node.scopeRepair && node.audit?.status === 'warning' && !node.audit.anomalies?.some(a => a.code === 'INDEX')) actions += `<button type="button" class="ar-btn ar-btn-danger-quiet ar-btn-small" data-action="force-approve" ${idAttrs}>强制验收</button>`;
+        if (!node.scopeRepair && node.audit?.status === 'warning' && !node.audit.blocking && !node.audit.scopePrefixWarning &&
+            !node.audit.scopeFormatWarning && !['failed', 'interrupted'].includes(branch.acceptance?.testStatus) &&
+            !node.audit.anomalies?.some(a => a.blocking || a.nonBypassable || ['INDEX', 'SECURITY'].includes(a.code)))
+          actions += `<button type="button" class="ar-btn ar-btn-danger-quiet ar-btn-small" data-action="force-approve" ${idAttrs}>强制验收</button>`;
         actions += `<button type="button" class="ar-btn ar-btn-small" data-action="cold-restart" ${idAttrs}>⟲ 冷重启</button>`;
       } else if (node.status === 'blocked') {
-        actions += `<button type="button" class="ar-btn ar-btn-primary ar-btn-small" data-action="dispatch-node" ${idAttrs}>重新派发</button>`;
+        actions += `<button type="button" class="ar-btn ar-btn-primary ar-btn-small" data-action="continue-work" ${idAttrs}>继续开发</button>`;
+        if (node.startSha) actions += `<button type="button" class="ar-btn ar-btn-small" data-action="view-diff" ${idAttrs}>查看现场</button>`;
+        actions += `<button type="button" class="ar-btn ar-btn-small" data-action="edit-branch" ${idAttrs}>重新规划</button>`;
         actions += `<button type="button" class="ar-btn ar-btn-small" data-action="cold-restart" ${idAttrs}>⟲ 冷重启（先存 WIP）</button>`;
         if (node.startSha) actions += `<button type="button" class="ar-btn ar-btn-small" data-action="audit-node" ${idAttrs}>审计改动</button>`;
       } else if (node.status === 'pending') {
@@ -1157,7 +1163,7 @@ window.__ModuleLoader__.load({
       } else if (node.status === 'done') {
         actions += `<span class="ar-done-stamp">✓ 已生成正式 commit ${esc(node.commit?.shortSha || '')}</span>`;
       }
-      if (node.startSha || node.audit || node.commit) actions += `<button type="button" class="ar-btn ar-btn-small" data-action="view-diff" ${idAttrs}>展开 Diff</button>`;
+      if (node.status !== 'blocked' && (node.startSha || node.audit || node.commit)) actions += `<button type="button" class="ar-btn ar-btn-small" data-action="view-diff" ${idAttrs}>展开 Diff</button>`;
       return `<div class="ar-node-actions">${actions}</div>`;
     }
 
@@ -1227,11 +1233,11 @@ window.__ModuleLoader__.load({
       const shortSha = local.headSha ? String(local.headSha).slice(0, 8) : '—';
       const test = evidence.test;
       const manual = evidence.manual;
-      const staleTest = test && (test.dirty || local.dirty || test.sha !== local.headSha);
-      const testTone = staleTest ? 'none' : test ? (test.exitCode === 0 ? 'pass' : 'fail') : 'none';
-      const testText = test
-        ? `本地测试${test.exitCode === 0 ? '通过' : '失败'} · 退出码 ${test.exitCode} · ${esc(String(test.sha || '').slice(0, 8) || '未知 commit')}`
-        : '尚无本地测试证据';
+      const testTone = acceptance?.testStatus === 'passed' ? 'pass' : acceptance?.testStatus === 'failed' ? 'fail' : 'none';
+      const testText = esc(acceptance?.testLabel || '未执行');
+      const testNode = [...nodes].reverse().find(n => n.run?.runId && ['review','done'].includes(n.status));
+      const canTest = testNode && local.fingerprint && !branch.archived && !nodes.some(n => n.status === 'running');
+      const testAttrs = `data-branch="${esc(branch.id)}" data-node="${esc(testNode?.id || '')}"`;
       const manualText = manual ? `人工确认 · ${esc(String(manual.sha || '').slice(0, 8))}` : '';
       return `<div class="ar-overview">
         ${branch.alert ? `<div class="ar-alert-banner"><span class="ar-alert-pin"></span><div><b>审计红点</b><p>${esc(branch.alertMessage || '这个分支有偏离当前节点目标的改动，打开节点查看审计。')}</p></div></div>` : ''}
@@ -1249,17 +1255,25 @@ window.__ModuleLoader__.load({
           </div>
           ${local.latestCommit ? `<p class="ar-evidence-commit">最新本地提交 <code>${esc(local.latestCommit)}</code></p>` : ''}
           <div class="ar-evidence-proofs" aria-label="验收证据明细">
-            <span class="ar-proof-chip tone-${testTone}">${testText}${staleTest ? ' · 已过期' : ''}</span>
-            ${manualText ? `<span class="ar-proof-chip tone-pass">${manualText}${manual.sha && manual.sha !== local.headSha ? ' · 测试已过期' : ''}</span>` : ''}
-            ${!test ? '<span class="ar-proof-empty">按阶段预估；以当前 HEAD 的测试或人工确认为验收依据。</span>' : ''}
+            <span class="ar-proof-chip tone-${testTone}">${testText}</span>
+            ${manualText ? `<span class="ar-proof-chip tone-pass">${manualText}${canEdit && (local.dirty || manual.sha !== local.headSha) ? ' · 验收已过期' : ''}</span>` : ''}
+            ${!test ? '<span class="ar-proof-empty">本机测试不能代替人工验收。</span>' : ''}
           </div>
+          ${test ? `<details class="ar-fold"><summary class="ar-fold-title">${testTone === 'fail' || test.result === 'interrupted' ? '查看错误' : '查看测试记录'}</summary>
+            <p class="ar-evidence-reason">${esc(test.command || '人工记录')} · ${esc(String(test.sha || '').slice(0, 8))} · ${esc(test.exitCode == null ? '未取得退出码' : '退出码 ' + test.exitCode)}</p>
+            <p class="ar-evidence-reason">${esc(test.summary || '历史记录无摘要')} · ${esc(test.at ? new Date(test.at).toLocaleString() : '时间未知')}</p></details>` : ''}
           <div class="ar-overlap-panel ${branch.overlapWarnings?.length ? 'has-warning' : ''}">
             <b>${branch.overlapWarnings?.length ? '⚠ 重叠修改' : '同文件影响检查'}</b>
             ${branch.overlapWarnings?.length
               ? `<p>其他活跃分支也改到了这些文件。建议先合并其中一个分支，再让 AI 同步处理。</p><ul>${branch.overlapWarnings.map((item) => `<li><code>${esc(item.path)}</code><span>${(item.branches || []).map((other) => esc(other.title || other.gitBranch || other.id)).join(' · ')}</span></li>`).join('')}</ul>`
               : '<p>未发现与其他活跃分支修改同一个文件。</p>'}
           </div>
-          ${canEdit ? `<div class="ar-evidence-actions"><button type="button" class="ar-btn ar-btn-small" data-action="record-test-pass" data-branch="${esc(branch.id)}">✓ 记录当前 HEAD 测试通过</button><button type="button" class="ar-btn ar-btn-small ar-btn-danger-quiet" data-action="record-test-fail" data-branch="${esc(branch.id)}">记录测试失败</button><button type="button" class="ar-btn ar-btn-quiet ar-btn-small" data-action="refresh-branch-summary" data-branch="${esc(branch.id)}">✦ 刷新 AI 人话摘要</button></div>` : ''}
+          ${canEdit ? `<div class="ar-evidence-actions">
+            ${canTest ? `<button type="button" class="ar-btn ar-btn-primary ar-btn-small" data-action="run-local-tests" ${testAttrs}>${test ? '重新测试' : '运行本机测试'}</button>
+              ${testTone === 'fail' ? `<button type="button" class="ar-btn ar-btn-small" data-action="${testNode.status === 'done' ? 'add-node' : 'fix-tests'}" ${testAttrs}>${testNode.status === 'done' ? '新增修复节点' : '让 AI 修复'}</button>`
+                : `<button type="button" class="ar-btn ar-btn-small" data-action="record-test-pass" ${testAttrs}>人工记录通过</button>`}
+              <button type="button" class="ar-btn ar-btn-small ar-btn-danger-quiet" data-action="record-test-fail" ${testAttrs}>人工记录失败</button>` : ''}
+            <button type="button" class="ar-btn ar-btn-quiet ar-btn-small" data-action="refresh-branch-summary" data-branch="${esc(branch.id)}">✦ 刷新 AI 人话摘要</button></div>` : ''}
         </section>` : ''}
         ${renderStageReceipt(branch, nodes, canEdit)}
         <section class="ar-goal-brief">
@@ -1407,7 +1421,7 @@ window.__ModuleLoader__.load({
       return `<div class="ar-layer">
         <div class="ar-scrim" data-action="close-drawer" aria-hidden="true"></div>
         <aside class="ar-drawer" role="dialog" aria-modal="true" aria-label="分支详情：${esc(branch.title)}">
-          <header class="ar-drawer-head"><div class="ar-drawer-title"><div class="ar-eyebrow"><span>分支抽屉</span><span class="ar-eyebrow-rule"></span><span class="ar-overall-code">${esc(branch.gitBranch)}</span></div><h2>${esc(branch.title)}</h2><div class="ar-drawer-sub">${branchStatePill(branch)}<span>${esc(branch.displayNextTarget)}</span></div></div><div class="ar-drawer-head-actions"><button type="button" class="ar-drawer-utility" data-action="open-project-folder" data-path="${esc(s.root)}" title="在资源管理器中打开本地项目目录">📁 项目目录</button><button type="button" class="ar-drawer-utility" data-action="list-branch-changes" data-branch="${esc(branch.id)}" title="查看这条分支的已改动文件">查看改动</button><button type="button" class="ar-icon-btn" data-action="refresh" title="刷新此分支" aria-label="刷新此分支">↻</button><button type="button" class="ar-icon-btn" data-action="close-drawer" aria-label="关闭分支抽屉">×</button></div></header>
+          <header class="ar-drawer-head"><div class="ar-drawer-title"><div class="ar-eyebrow"><span>分支抽屉</span><span class="ar-eyebrow-rule"></span><span class="ar-overall-code">${esc(branch.gitBranch)}</span></div><h2>${esc(branch.title)}</h2><div class="ar-drawer-sub">${branchStatePill(branch)}<span>${esc(branch.displayNextTarget)}</span></div></div><div class="ar-drawer-head-actions"><button type="button" class="ar-drawer-utility" data-action="open-project-folder" data-path="${esc(s.root)}" title="在资源管理器中打开本地项目目录">📁 项目目录</button><button type="button" class="ar-drawer-utility" data-action="vg-files" data-branch="${esc(branch.id)}" title="查看这条分支的已改动文件">分支文件</button><button type="button" class="ar-icon-btn" data-action="refresh" title="刷新此分支" aria-label="刷新此分支">↻</button><button type="button" class="ar-icon-btn" data-action="close-drawer" aria-label="关闭分支抽屉">×</button></div></header>
           <div class="ar-tabs" role="tablist" aria-label="分支详情视图"><button type="button" role="tab" aria-selected="${tab === 'overview'}" class="ar-tab ${tab === 'overview' ? 'is-active' : ''}" data-action="drawer-tab" data-tab="overview">概览</button><button type="button" role="tab" aria-selected="${tab === 'flow'}" class="ar-tab ${tab === 'flow' ? 'is-active' : ''}" data-action="drawer-tab" data-tab="flow">对话流 <span>${events.length}</span></button><button type="button" role="tab" aria-selected="${tab === 'merge'}" class="ar-tab ${tab === 'merge' ? 'is-active' : ''}" data-action="drawer-tab" data-tab="merge">合并 <span>${branch.merge ? (branch.merge.status === 'merged' ? '✓' : '•') : ''}</span></button></div>
           <div class="ar-drawer-body" role="tabpanel">${body}</div>
         </aside>
@@ -1584,14 +1598,19 @@ window.__ModuleLoader__.load({
       }
       if (dialog.type === 'approve') {
         const force = dialog.force === true;
+        if (!branch || !node || node.run?.runId !== dialog.binding?.runId || branch.local?.fingerprint !== dialog.binding?.fingerprint ||
+            branch.acceptance?.testStatus === 'failed' || force && branch.acceptance?.testStatus === 'interrupted')
+          return modalFrame('暂不能验收', 'REVIEW', '<div class="ar-form"><p>执行结果、代码或测试状态发生变化。请核对最新成果并重新测试。</p><button class="ar-btn" data-action="close-dialog">返回</button></div>');
         return modalFrame(force ? '确认强制验收？' : '确认验收当前成果', force ? 'FORCE APPROVAL' : 'SQUASH & APPROVE', `<form data-form="approve" class="ar-form">
           <div class="ar-approve-hero"><span class="ar-approve-icon">${force ? '!' : '✓'}</span><div><b>${esc(node?.title || '节点')}</b><p>${esc(branch?.title || '')} · ${esc(node?.id || '')}</p></div></div>
+          ${branch.acceptance?.testStatus !== 'passed' ? `<div class="ar-warning-box"><b>测试状态 · ${esc(branch.acceptance?.testLabel || '未执行')}</b><p>本轮没有有效的本机测试通过记录。请先检查代码和测试范围，确认后将记录为人工验收。</p></div>` : ''}
           ${force ? `<div class="ar-warning-box"><b>当前审计存在异常，默认流程不会生成正式 commit。</b><p>确认将接受这些异常并保留强制验收记录。已有外部提交会保留，合入仍需另行确认。${(node?.audit?.anomalies || []).map((item) => `<br>· ${esc(item.path || '改动')}：${esc(item.reason)}`).join('')}</p></div>` : `<p class="ar-confirm-text">确认后只压缩插件检查点。已有其他提交会保留，未提交的成果会追加提交。无改动时仅记录验收。合入主线仍需单独确认。</p>`}
           <div class="ar-form-actions"><button type="button" class="ar-btn ar-btn-quiet" data-action="close-dialog">返回</button><button type="submit" class="ar-btn ${force ? 'ar-btn-danger' : 'ar-btn-primary'}">${force ? '确认强制验收' : '确认验收'}</button></div></form>`);
       }
       if (dialog.type === 'merge') {
         const request = branch?.merge;
-        if (!request) return '';
+        if (!request || request.id !== dialog.requestId || request.status !== 'ready' || branch.acceptance?.status !== 'mergeable')
+          return modalFrame('合并预览已失效', 'MERGE', '<div class="ar-form"><p>请重新预览后确认。</p><button class="ar-btn" data-action="close-dialog">返回</button></div>');
         return modalFrame('确认 Squash 合并', 'FINAL CONFIRMATION', `<form data-form="merge" data-branch="${esc(branch.id)}" data-request="${esc(request.id || '')}" class="ar-form">
           <div class="ar-approve-hero"><span class="ar-approve-icon merge">⇄</span><div><b>${esc(branch.title)} <span class="ar-merge-to">→</span> ${esc(request.targetLabel || '目标分支')}</b><p>${esc(request.targetBranch || '')}</p></div></div>
           <p class="ar-confirm-text">预览通过，未发现冲突。确认后会立即把源分支的全部改动以 <strong>Squash</strong> 方式合入目标分支，并在目标分支生成一个合并提交。完成后本分支会标记为已合并。</p>
@@ -1601,7 +1620,7 @@ window.__ModuleLoader__.load({
       }
       if (dialog.type === 'changes') {
         const files = dialog.paths || [];
-        return modalFrame('已改动文件', 'BRANCH CHANGES', `<div class="ar-change-files"><p class="ar-field-hint">来自该分支 worktree 的未提交改动，以及与节点基线 diff 的文件清单。</p>${files.length ? `<ul class="ar-change-file-list">${files.map((file) => `<li><code>${esc(file)}</code></li>`).join('')}</ul>` : '<p class="ar-empty-text">当前还没有改动文件。派发并完成任务后再回来看看。</p>'}<div class="ar-form-actions"><button type="button" class="ar-btn ar-btn-quiet" data-action="open-project-folder" data-path="${esc(dialog.worktreePath || s.root)}">📁 打开此分支 worktree</button><button type="button" class="ar-btn ar-btn-primary" data-action="close-dialog">关闭</button></div></div>`);
+        return modalFrame('已改动文件', 'BRANCH CHANGES', `<div class="ar-change-files"><p class="ar-field-hint">来自该分支 worktree 的未提交改动，以及与节点基线 diff 的文件清单。</p>${files.length ? `<ul class="ar-change-file-list">${files.map((file) => `<li><code>${esc(file)}</code></li>`).join('')}</ul>` : '<p class="ar-empty-text">当前还没有改动文件。派发并完成任务后再回来看看。</p>'}<div class="ar-form-actions"><button type="button" class="ar-btn ar-btn-quiet" data-action="open-project-folder" data-path="${esc(dialog.worktreePath)}" ${dialog.worktreePath?"":"disabled"}>📁 打开此分支 worktree</button><button type="button" class="ar-btn ar-btn-primary" data-action="close-dialog">关闭</button></div></div>`);
       }
       if (dialog.type === 'folder-error') {
         return modalFrame('需要手动打开本地目录', 'LOCAL FOLDER', `<div class="ar-folder-fallback"><p class="ar-confirm-text">系统未能自动打开资源管理器：${esc(dialog.message || '未返回原因')}</p><p class="ar-field-hint">复制下面的本地路径，在资源管理器地址栏粘贴即可。Git 与路线图数据没有受影响。</p><input class="ar-input" readonly aria-label="可复制的本地路径" value="${esc(dialog.path || s.root)}" onclick="this.select()" /><div class="ar-form-actions"><button type="button" class="ar-btn ar-btn-primary" data-action="close-dialog">知道了</button></div></div>`);
@@ -1642,7 +1661,7 @@ window.__ModuleLoader__.load({
     function renderApp(s, ui) {
       if (s.unbound) return renderUnboundRoadmap(s);
       const topology = Boolean(s.goal && s.branches?.length);
-      const html = `<div class="ar-shell ${topology ? 'ar-shell-topology' : ''}">${renderTop(s)}${renderMain(s, ui)}${renderDrawer(s, ui)}${renderDialog(s, ui)}</div>`;
+      const html = `<div class="ar-shell ${topology ? 'ar-shell-topology' : ''}">${renderTop(s)}${pageNav(s,ui)}${renderMain(s, ui)}${renderDrawer(s, ui)}${renderDialog(s, ui)}</div>`;
       return html;
     }
 
@@ -1794,7 +1813,8 @@ window.__ModuleLoader__.load({
       const p = reportPresentation(node?.data);
       const { r, stage, completed, completedText, issues, rawBlocks, artifacts, nextTarget, nextTitle, nextPrompt,
         originalReply, confirmation, acceptance, acceptanceTone, branchTitle, stageLabel, summary, time, hasNext } = p;
-      const [live, setLive] = useState(null);
+      const [latest, setLive] = useState(null);
+      const live = latest?.root===r.projectId && latest?.viewSession===LIVE.sessionId ? latest : null;
       const [busy, setBusy] = useState('');
       const [notice, setNotice] = useState('');
       const [intent, setIntent] = useState('');
@@ -1805,16 +1825,16 @@ window.__ModuleLoader__.load({
       const reportId = r.reportId || '';
       const refresh = useCallback(async () => {
         if (!reportId || r.prototype || !LIVE.sessionId) return null;
-        try { const next = await getState(r.projectId); setLive(next); return next; } catch { return null; }
-      }, [reportId, r.prototype]);
+        try { const viewSession=LIVE.sessionId; const next = await getState(r.projectId); if (viewSession===LIVE.sessionId) setLive({...next,viewSession}); return next; } catch { return null; }
+      }, [reportId, r.prototype, r.projectId, r.branchId, LIVE.sessionId]);
       useEffect(() => {
         if (!reportId || r.prototype) return undefined;
         let alive = true;
-        const pull = async () => { try { const next = await getState(r.projectId); if (alive) setLive(next); } catch { /* next poll */ } };
+        const viewSession=LIVE.sessionId; const pull = async () => { try { const next = await getState(r.projectId); if (alive && viewSession===LIVE.sessionId) setLive({...next,viewSession}); } catch { /* next poll */ } };
         void pull();
         const timer = setInterval(pull, 6500);
         return () => { alive = false; clearInterval(timer); };
-      }, [reportId, r.prototype]);
+      }, [reportId, r.prototype, r.projectId, r.branchId, LIVE.sessionId]);
       const inbox = live?.reportInbox?.find((item) => item.id === reportId) || null;
       const branchNow = live?.branches?.find((item) => item.id === r.branchId) || null;
       const currentStage = inbox?.currentNextStage || branchNow?.nextStage || null;
@@ -1907,7 +1927,7 @@ window.__ModuleLoader__.load({
           h('p',null,stage.tests?.length ? '执行器自报 · ' + stage.tests.map(t => t.command + ' (' + (t.exitCode ?? '无退出码') + ')').join('、') : '未提供执行器测试结果'),
           r.execution ? h('p',null,'本轮执行 · ' + (r.execution === 'completed' ? '已结束' : '异常结束') + '　节点 · ' + (STATUS_LABEL[currentNode?.status || r.nodeStatus] || '待核实')) : null,
           h('p',null,'本地审计 · ' + (auditState === 'warning' ? '有异常' : auditState === 'clean' ? '通过' : '待核实'),
-            branchNow?.evidence?.test ? ' · 本地测试 ' + (branchNow.evidence.test.dirty || branchNow.local?.dirty || branchNow.evidence.test.sha !== branchNow.local?.headSha ? '已过期' : branchNow.evidence.test.exitCode === 0 ? '通过' : '失败') : '')),
+            branchNow?.evidence?.test?.runId === r.runId && r.runId ? ' · ' + (branchNow.acceptance?.testLabel || '待核实') : '')),
         h('section', { key: 'acceptance', className: 'ar-timeline-report-section' },
           h('h4', null, '当前验收状态'),
           h('p', null, h('span', { className: `ar-timeline-report-accept ${displayAcceptanceTone}` }, displayAcceptance)),
@@ -1941,7 +1961,7 @@ window.__ModuleLoader__.load({
             h('summary', null, '查看结构化技术详情'),
             h('pre', { className: 'ar-timeline-report-raw' }, JSON.stringify(stage, null, 2))) : null),
       ];
-      return h('article', { className: 'ar-timeline-report', 'data-roadmap-stage-report': r.reportId || '', 'data-roadmap-branch': r.branchId || '', 'aria-label': 'AI 路线图阶段汇报' }, ...content, actionArea);
+      return h('article', { className: 'ar-timeline-report', 'data-roadmap-stage-report': r.reportId || '', 'data-roadmap-branch': r.branchId || '', 'aria-label': 'AI 路线图阶段汇报' }, ...content, h(ReportFiles,{record:inbox||branchNow?.stageReports?.find(x=>x.id===reportId),live}), actionArea);
     }
 
     // Mounted above the composer for every DSH conversation. It is the bridge
@@ -2270,6 +2290,229 @@ window.__ModuleLoader__.load({
         linked && isController && notifyOpen ? reportCenter : null);
     }
 
+    function duration(ms) {
+      if (!Number.isFinite(ms)) return '未统计';
+      const n=Math.floor(ms/1000);
+      return n<60?n+' 秒':n<3600?Math.floor(n/60)+' 分 '+n%60+' 秒':Math.floor(n/3600)+' 时 '+Math.floor(n/60)%60+' 分';
+    }
+    const countText=n=>Number.isFinite(n)?n.toLocaleString():'未统计';
+    function pageNav(s,ui) {
+      if(!s.initialized) return '';
+      const tabs=[['map','开发路线图'],['files','项目文件'],['commits','提交记录'],['metrics','开发统计'],['health',ui.health?.blocked?'环境异常 · 查看':'环境检查']];
+      return '<nav class="vg-nav" aria-label="项目视图">'+tabs.map(([key,text])=>'<button type="button" data-action="vg-page" data-page="'+key+'" aria-pressed="'+((ui.page||'map')===key)+'">'+text+'</button>').join('')+
+        '<small>已历时 '+duration(Date.parse(s.now)-Date.parse(s.goal?.createdAt))+'</small></nav>';
+    }
+    // Every mounted reader belongs to one project, session, branch and optional report.
+    // Changing that identity unmounts the tree and preview before displaying new data.
+    function FileBrowser({ data, sessionId, initial = {}, commits }) {
+      const key = JSON.stringify([data.projectId, data.root, sessionId, initial.branchId, initial.reportId, initial.path, initial.diff, commits]);
+      if (!sessionId || !data.projectId || !data.root || initial.root && initial.root !== data.root ||
+          initial.projectId && initial.projectId !== data.projectId || initial.sessionId && initial.sessionId !== sessionId)
+        return h('p', { role:'alert' }, '项目或对话已切换，请重新选择文件。');
+      return h(FileSelector, { key, data, sessionId, initial, commits });
+    }
+    function fileButton(label, onClick, props = {}) {
+      return h('button', { type:'button', className:'ar-btn ar-btn-small', onClick, ...props }, label);
+    }
+    function FileSelector({ data, sessionId, initial, commits }) {
+      const [target, change] = useState(initial);
+      const [revision, refresh] = useState(0);
+      const branchId = target.branchId || null;
+      const reportId = target.reportId || null;
+      const scope = { projectId:data.projectId, projectRoot:data.root, branchId, reportId };
+      async function load(op, extra = {}) {
+        if (sessionId !== LIVE.sessionId) throw new Error('对话已切换，请重新打开。');
+        const result = await rootRpc('projectFiles', { ...scope, op, ...extra }, { sessionId });
+        if (result.projectId !== scope.projectId || result.sessionId !== sessionId || LIVE.sessionId !== sessionId ||
+            result.branchId !== branchId || result.reportId !== reportId ||
+            (['read','diff'].includes(op) && result.path !== extra.path)) throw new Error('文件归属已变化，请刷新。');
+        return result;
+      }
+      const branches = data.branches || [];
+      const unknown = branchId && branchId !== '@main' && !branches.some(b=>b.id===branchId);
+      const key = JSON.stringify([branchId, reportId, revision]);
+      return h('main', { className:'vg-files' },
+        h('header', { className:'vg-fbar' },
+          h('h2', null, commits ? '提交记录' : '项目文件'),
+          h('select', { value:branchId || '', 'aria-label':'选择文件所在分支', onChange:e=>change({branchId:e.target.value || null}) },
+            h('option',{value:''},'项目工作目录'), h('option',{value:'@main'},'主分支'),
+            unknown && h('option',{value:branchId},'分支已不可用'),
+            ...branches.map(b=>h('option',{key:b.id,value:b.id,disabled:b.materialized===false},
+              b.title+' · '+b.gitBranch+(b.materialized===false?' · 尚未开工':'')))),
+          reportId ? fileButton('返回分支现场',()=>change({branchId})) : null,
+          fileButton('刷新',()=>refresh(n=>n+1)),
+          !commits && !reportId ? h(FileLaunch, { key, load }) : null),
+        unknown ? h('p',{role:'alert'},'无法确定原分支，已停止读取。') :
+          commits ? h(FileRows, {key,load,op:'commits'}) : h(FileWorkspace,{key,load,target,reportId}));
+    }
+    function FileLaunch({ load }) {
+      const [state,set] = useState('');
+      const alive = useRef(false);
+      useEffect(()=>{ alive.current=true; return ()=>{alive.current=false}; },[]);
+      async function launch(editor) {
+        set('正在打开…');
+        try { await load('open',{editor}); if (alive.current) set(''); }
+        catch (error) { if (alive.current) set(error.message); }
+      }
+      return h(React.Fragment,null,
+        fileButton('打开目录',()=>launch('explorer'),{disabled:state==='正在打开…'}),
+        fileButton('VS Code',()=>launch('vscode'),{disabled:state==='正在打开…'}),
+        state && h('small',{role:'status'},state));
+    }
+    function FileWorkspace({ load, target, reportId }) {
+      const [selected, select] = useState(target.path ? {path:target.path, diff:!!target.diff} : null);
+      const [changes, setChanges] = useState(!!reportId);
+      const [query, search] = useState('');
+      const op = changes ? 'changes' : query.trim() ? 'search' : 'list';
+      return h('div',{className:'vg-fgrid'},
+        h('aside',{className:'vg-filetree', 'aria-label':'浏览文件'},
+          reportId ? h('div',{className:'vg-tree-head'},'本轮变更 · 历史快照') :
+            h('div',{className:'vg-tree-head'},
+              h('div',{className:'vg-fswitch'},
+                fileButton('文件树',()=>setChanges(false),{'aria-pressed':!changes}),
+                fileButton('变更文件',()=>setChanges(true),{'aria-pressed':changes})),
+              !changes && h('input',{className:'ar-input',type:'search',value:query,maxLength:160,
+                placeholder:'查找文件名或路径', 'aria-label':'搜索文件',onChange:e=>search(e.target.value)})),
+          h('div',{className:'vg-flist'},h(FileRows,{key:op+':'+query.trim(),load,op,query:query.trim(),selected,select}))),
+        h('section',{className:'vg-filepane','aria-label':'只读预览'},
+          !selected ? h('div',{className:'vg-fempty'},h('strong',null,'选择文件查看内容'),h('p',null,'只读预览 · 支持文本、图片与代码差异')) :
+            h(React.Fragment,null,
+              h('header',{className:'vg-file-head'},
+                h('strong',{title:selected.path},selected.path),
+                h('div',{className:'vg-fswitch'},
+                  fileButton('预览',()=>select({...selected,diff:false}),{'aria-pressed':!selected.diff,disabled:selected.status==='D'}),
+                  fileButton('差异',()=>select({...selected,diff:true}),{'aria-pressed':selected.diff}))),
+              h(FilePreview,{key:JSON.stringify([selected.path,selected.diff]),load,selected}))));
+    }
+    function useFileRead(load, op, options) {
+      const [state,set] = useState({});
+      const [attempt, retry] = useState(0);
+      const request = JSON.stringify([op,options,attempt]);
+      useEffect(()=>{
+        let current = true;
+        const timer = setTimeout(()=>{
+          load(op,options).then(value=>{ if(current) set({request,value}); })
+            .catch(error=>{ if(current) set({request,error:error.message}); });
+        }, op==='search'?240:0);
+        return ()=>{ current=false; clearTimeout(timer); };
+      },[request]);
+      if (state.request !== request) return {note:h('p',{className:'vg-fnote',role:'status'},'正在读取…')};
+      if (state.error) return {note:h('div',{className:'vg-fnote',role:'alert'},state.error,' ',fileButton('重试',()=>retry(n=>n+1)))};
+      return state;
+    }
+    function FileRows({ load, op, query='', directory='', selected, select }) {
+      const [offset, setOffset] = useState(0);
+      const limit = op==='commits'?30:80;
+      const { value, note } = useFileRead(load,op,{path:directory,query,offset,limit});
+      if(note) return note;
+      const items = value.commits || value.entries;
+      const empty = { commits:'暂无提交。', list:'没有可浏览的文件。', search:'没有匹配的文件。', changes:'没有可显示的变更。' };
+      return h('div',{className:op==='commits'?'vg-commits':'vg-frows'},
+        !directory && h('div',{className:'vg-fref',title:value.ref},value.ref,' · ',value.head?.slice(0,8) || '归档',value.historical?' · 历史':''),
+        !items.length && h('p',{className:'vg-fnote'},empty[op]),
+        ...items.map(item=>op==='commits' ?
+          h('article',{key:item.sha},h('code',{title:item.sha},item.sha.slice(0,8)),h('strong',null,item.subject || '无提交说明'),
+            h('time',{dateTime:item.at},fmtTime(item.at,true))) :
+          h(FileEntry,{key:item.path,item,op,load,selected,select})),
+        value.truncated && h('p',{className:'vg-fnote'},'已达到扫描上限，请在文件树展开对应目录。'),
+        (offset>0 || value.nextOffset!=null) && h('div',{className:'vg-fpages'},
+          fileButton('上一页',()=>setOffset(offset-limit),{disabled:offset===0}),
+          h('span',null,Math.floor(offset/limit)+1),
+          fileButton('下一页',()=>setOffset(value.nextOffset),{disabled:value.nextOffset==null})));
+    }
+    function FileEntry({ item, op, load, selected, select }) {
+      const folder = item.type==='directory';
+      const [expanded,toggle] = useState(folder && !!selected?.path.startsWith(item.path+'/'));
+      const icon = folder ? 'M2 6V4h7l2 2h11v13H2z' : 'M5 2h9l5 5v15H5z M14 2v6h5 M9 12h6 M9 16h6';
+      const status = {A:'新增',M:'修改',D:'删除'}[item.status];
+      return h(React.Fragment,null,
+        h('button',{type:'button',className:'vg-fentry',title:item.path,
+          'aria-expanded':folder?expanded:undefined,'aria-current':selected?.path===item.path?'true':undefined,
+          onClick:()=>folder?toggle(!expanded):select({path:item.path,status:item.status,diff:item.status==='D'})},
+          h('span',{'aria-hidden':true},folder?(expanded?'⌄':'›'):''),
+          h('svg',{viewBox:'0 0 24 24',width:15,height:15,fill:'none',stroke:'currentColor',strokeWidth:1.6,
+            strokeLinejoin:'round','aria-hidden':true},h('path',{d:icon})),
+          h('span',null,op==='list'?item.name:item.path),
+          status && h('b',{'data-status':item.status},status)),
+        expanded && h(FileRows,{load,op:'list',directory:item.path,selected,select}));
+    }
+    function fileTokens(line) {
+      if (line.length>1400) return line;
+      const parts = line.split(/(\/\/.*|#.*|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\b(?:function|async|const|let|var|await|def|class|import|from|export|new|return|for|in|if|else|try|catch|throw|extends|public|private|type|interface|true|false|null|undefined|\d+)\b)/g);
+      return parts.map((part,i)=>i%2===0 ? part : h('span',{key:i,className:
+        /^[#/]/.test(part)?'vg-comment':/^["']/.test(part)?'vg-str':/^\d/.test(part)?'vg-num':'vg-key'},part));
+    }
+    function FilePreview({ load, selected }) {
+      const [page,setPage] = useState(0);
+      const { value, note } = useFileRead(load, selected.diff?'diff':'read', {path:selected.path});
+      if (note) return note;
+      if (value.kind==='image') return h('div',{className:'vg-image'},h('img',{alt:selected.path,src:value.dataUrl}));
+      if (value.message) return h('p',{className:'vg-fnote'},value.message);
+      const content = selected.diff ? value.diff : value.content;
+      if (!content) return h('p',{className:'vg-fnote'},'空文件');
+      const lines=content.split(/\r?\n/), start=page*250;
+      return h(React.Fragment,null,
+        h('pre',{key:page,className:'vg-code',tabIndex:0},...lines.slice(start,start+250).map((line,i)=>{
+          const tone = !selected.diff ? '' : line.startsWith('+')?'add':line.startsWith('-')?'del':line.startsWith('@@')?'hunk':'';
+          return h('span',{key:i,className:'vg-line '+tone},h('i',{'aria-hidden':true},start+i+1),selected.diff?line:fileTokens(line));
+        })),
+        h('footer',{className:'vg-fpages'},h('span',null,value.truncated?'差异已截断':(start+1)+'–'+Math.min(start+250,lines.length)+' / '+lines.length+' 行'),
+          lines.length>250 && fileButton('上一页',()=>setPage(page-1),{disabled:!page}),
+          lines.length>250 && fileButton('下一页',()=>setPage(page+1),{disabled:start+250>=lines.length}),
+          h('span',null,'只读')));
+    }
+
+    function Insights({data,sessionId,healthOnly}) {
+      const [result,set]=useState(null),[err,error]=useState(''),[busy,loading]=useState(false);
+      const current=useRef(0);
+      const call=(action,extra={})=>rootRpc(action,{projectId:data.projectId,projectRoot:data.root,...extra},{sessionId});
+      async function run(format) {
+        const seq=++current.current;
+        error(''); loading(true);
+        try {
+          const include=Object.fromEntries([...document.querySelectorAll('.vg-options input:checked')].map(el=>[el.name,true]));
+          const res=await call(format?'exportReport':healthOnly?'projectHealth':'projectMetrics',{format,include});
+          if(current.current!==seq||sessionId!==LIVE.sessionId||(!healthOnly&&res.projectId!==data.projectId))return;
+          if(!format) set(res);
+          else {
+            const a=document.createElement('a');
+            a.href=URL.createObjectURL(new Blob([res.content],{type:'application/octet-stream'}));
+            a.download='Visible-Git-'+data.projectId+'.'+format; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),3000);
+          }
+        } catch(e){if(seq===current.current)error(e.message)}
+        finally{if(seq===current.current)loading(false)}
+      }
+      useEffect(()=>{void run();return ()=>{current.current++}},[]);
+      const button=(label,format)=>h('button',{key:label,className:'ar-btn ar-btn-small',disabled:busy,onClick:()=>run(format)},label);
+      const m=result;
+      return h('main',{className:'vg-insights'},
+        h('header',null,h('h2',null,healthOnly?'开发环境':'开发统计'),button(healthOnly?'重新检测':'刷新')),
+        busy?h('p',{role:'status'},'正在处理…'):null,err?h('p',{role:'alert'},err):null,
+        !m?null:healthOnly?m.checks.map(c=>h('div',{key:c.id,className:'vg-check '+c.status},h('strong',null,c.title),h('b',null,({ok:'正常',warning:'提示',error:'受阻'})[c.status]),h('span',null,c.detail))):
+        h(React.Fragment,null,h('p',null,'项目开始于 '+(m.start?new Date(m.start).toLocaleString():'未知')+' · 统计全部版本的分支执行，重叠时间只计一次项目历时。'),
+        h('div',{className:'vg-numbers'},...[['项目历时',duration(m.elapsedMs)],['Agent 累计',duration(m.ms)],['峰值并行',countText(m.maxParallel)],['等待验收',duration(m.reviewMs)],['暂停与中断',duration(m.pausedMs)],['分支 Token',countText(m.tokens)]].map(([k,v])=>h('div',{key:k},k,h('strong',null,v)))),
+        h('p',null,'输入 '+countText(m.input)+'　输出 '+countText(m.output)+'　缓存读取 '+countText(m.cacheRead)+'　缓存写入 '+countText(m.cacheWrite)),
+        h('h3',null,'分支与阶段'),!m.branches.length?'暂无分支':m.branches.map(b=>h('details',{key:b.id},h('summary',null,b.title+'　'+b.done+'/'+b.total+' 项完成 · 重试 '+b.retries+' 次 · '+duration(b.ms)),b.stages.length?b.stages.map(r=>h('p',{key:r.runId},r.node+' · '+duration(r.ms)+' · Token '+countText(r.tokens)+' · 等待验收 '+duration(r.reviewMs)+' · 暂停 '+duration(r.pausedMs))):'尚未执行')),
+        h('h3',null,'导出验收报告'),h('p',null,'仅保存到本机。可选材料可能含私人信息，分享前请检查截图和文本。'),
+        h('div',{className:'vg-options'},...[['images','项目截图'],['diff','当前节点差异'],['logs','详细日志'],['paths','本地路径'],['chat','分支对话']].map(([name,label])=>h('label',{key:name},h('input',{name,type:'checkbox'}),label))),
+        button('Markdown','md'),button('HTML','html'),button('JSON','json')));
+    }
+
+    function ReportFiles({record,live}) {
+      const files=record?.snapshot?.files||[];
+      const open=(file,diff)=>{
+        if(!live?.root || !LIVE.sessionId)return;
+        const intent={root:live.root,projectId:live.projectId,sessionId:LIVE.sessionId,branchId:record.branchId,reportId:record.id,path:file.path,diff};
+        LIVE.pendingFile=intent;
+        window.dispatchEvent(new CustomEvent('ar-open-file'));
+        void openRoadmapView();
+      };
+      const summary=['A','M','D'].map((k,i)=>['新增','修改','删除'][i]+' '+files.filter(f=>f.status===k).length).join(' · ');
+      if(!record)return null;
+      return h('details',{className:'vg-report-files'},h('summary',null,(record.snapshot?summary:'历史文件未归档')+' · '+duration(Date.parse(record.finishedAt)-Date.parse(record.startedAt))+' · Token '+countText(record.tokenUsage?.estimated?null:record.tokenUsage?.total)),
+        ...files.map(f=>h('div',{key:f.path},h('button',{onClick:()=>open(f,f.status==='D')},f.status+' '+f.path),h('button',{onClick:()=>open(f,true)},'对比差异'))));
+    }
+
     function RoadmapPanel() {
       const liveSessionId = useLiveSession();
       const [data, setData] = useState(null);
@@ -2286,7 +2529,13 @@ window.__ModuleLoader__.load({
       const stateGateRef = useRef(null);
       if (!stateGateRef.current) stateGateRef.current = createRoadmapStateGate();
       const viewRootRef = useRef(null);
-      const graphFitKey = data?.goal
+      useEffect(()=>{
+        let active=true;
+        if(data?.initialized&&liveSessionId) void rootRpc('projectHealth',{projectRoot:data.root,projectId:data.projectId},{sessionId:liveSessionId})
+          .then(health=>{if(active)setUi(p=>({...p,health}))}).catch(()=>{});
+        return ()=>{active=false};
+      },[data?.root,liveSessionId]);
+      const graphFitKey = (!ui.page||ui.page==='map')&&data?.goal
         ? `${data.root || ''}::${data.autoPlan?.id || ''}::${data.changes?.draft?.id || ''}:${data.changes?.draft?.revision || 0}::${data.currentVersionId || ''}::${(data.branches || []).map((branch) => `${branch.id}:${branch.parentId || ''}:${branch.derivedFromBranchId || ''}:${(branch.dependencies || []).map((dependency) => dependency.id).join('+')}:${(branch.dependsOnBranchIds || []).join('+')}`).join(',')}::${(data.modules || []).length}`
         : '';
 
@@ -2319,6 +2568,7 @@ window.__ModuleLoader__.load({
 
       useEffect(() => {
         mountedRef.current = true;
+        setUi(prev=>({...prev,...BROWSE_UI_RESET}));
         fittedRef.current = '';
         viewRootRef.current = null;
         stateGateRef.current.invalidate();
@@ -2403,6 +2653,23 @@ window.__ModuleLoader__.load({
         setUi((prev) => ({ ...prev, drawerId: pending, drawerTab: 'flow', dialog: null }));
       }, [data]);
 
+      useEffect(()=>{
+        function receive(){
+          const p=LIVE.pendingFile;
+          if(!p||!data||p.sessionId!==liveSessionId)return;
+          if(data.root!==p.root){
+            if(viewRootRef.current===p.root)return;
+            stateGateRef.current.invalidate(); viewRootRef.current=p.root;
+            setData(null);setUi({...BROWSE_UI_RESET});
+            void load(true).catch(e=>{LIVE.pendingFile=null;setOffline(e.message)});
+            return;
+          }
+          LIVE.pendingFile=null;
+          if(data.projectId===p.projectId)setUi(prev=>({...prev,page:'files',drawerId:null,dialog:null,initial:p}));
+        }
+        receive();window.addEventListener('ar-open-file',receive);
+        return ()=>window.removeEventListener('ar-open-file',receive);
+      },[data,liveSessionId,load]);
       const openBranch = useCallback((branchId, tab = 'overview') => {
         setUi((prev) => ({ ...prev, drawerId: branchId, drawerTab: tab, dialog: null }));
       }, []);
@@ -2461,6 +2728,8 @@ window.__ModuleLoader__.load({
         const current = uiRef.current;
         const currentBranch = data?.branches?.find((branch) => branch.id === (branchId || current.drawerId));
         const currentNode = currentBranch?.nodes?.find((node) => node.id === nodeId);
+        const evidenceBinding = { branchId, nodeId, runId: currentNode?.run?.runId,
+          sha: currentBranch?.local?.headSha, fingerprint: currentBranch?.local?.fingerprint, projectId: data?.projectId };
 
         switch (action) {
           case 'change-open':
@@ -2559,6 +2828,7 @@ window.__ModuleLoader__.load({
               setUi((prev) => ({ ...prev, dialog: { type: 'scope-repair', branchId, nodeId, preview } }));
             });
             break;
+          case 'vg-files': case 'vg-page': setUi(prev=>({...prev,drawerId:null,dialog:null,page:target.dataset.page||'files',initial:{branchId:branchId||null}}));break;
           case 'open-branch': openBranch(branchId, 'overview'); break;
           case 'issue-open-branch': openBranch(branchId, 'overview'); break;
           case 'close-drawer': setUi((prev) => ({ ...prev, drawerId: null })); break;
@@ -2704,6 +2974,20 @@ window.__ModuleLoader__.load({
           case 'copy-text':
             void copyText(target.dataset.copy || '').then((ok) => notify(ok ? 'success' : 'error', ok ? '已复制到剪贴板，回到主对话粘贴发送即可。' : '复制失败，请手动选择示例文字。'));
             break;
+          case 'continue-work':
+          case 'fix-tests':
+            void act(async () => {
+              const repair = action === 'fix-tests';
+              if (!window.confirm(repair ? '将当前失败摘要交给分支 Agent 修复。会使用模型额度，修复后请重新运行测试。' :
+                '保留现有工作区和未提交改动，继续执行本节点。会使用模型额度。')) return;
+              const note = repair ? '请检查当前分支测试失败原因，修复后重新验证并汇报。失败摘要：' +
+                String(currentBranch?.evidence?.test?.summary || '见本地测试').slice(0, 300)
+                : '先核对当前代码和上轮执行现场，保留未提交改动，仅继续未完成部分。';
+              await rpc('dispatchNode', { ...evidenceBinding, note, resume: true });
+              await load();
+              notify('success', repair ? '已派发修复，完成后请重新测试。' : '已继续开发，现有工作区和历史记录保留。');
+            });
+            break;
           case 'dispatch-node':
             void act(async () => {
               await rpc('dispatchNode', { branchId, nodeId });
@@ -2719,15 +3003,24 @@ window.__ModuleLoader__.load({
               else notify('success', '审计通过：改动路径落在当前节点边界内。');
             });
             break;
+          case 'run-local-tests':
+            void act(async () => {
+              if (!window.confirm('仅对可信项目运行。将执行该分支的 Node 内置测试文件，限时 30 秒。限制文件读取并禁用写入和子进程，但无法隔离恶意代码或网络访问。继续吗？')) return;
+              notify('warn', '正在运行本机测试，请稍候…');
+              const result = await rpc('runLocalTests', { ...evidenceBinding, confirm: true });
+              await load();
+              notify(result.acceptance?.testStatus === 'passed' ? 'success' : 'warn',
+                [result.acceptance?.testLabel, result.evidence?.test?.summary].filter(Boolean).join(' · '));
+            });
+            break;
           case 'record-test-pass':
           case 'record-test-fail':
             void act(async () => {
               const exitCode = action === 'record-test-pass' ? 0 : 1;
-              const result = await rpc('recordTestEvidence', { branchId, sha: currentBranch?.local?.headSha, exitCode, command: '人工记录本地验证' });
+              const result = await rpc('recordTestEvidence', { ...evidenceBinding, exitCode, command: '人工记录本地验证' });
               await load();
               const next = result?.acceptance;
-              if (exitCode === 0) notify('success', `已记录当前 HEAD 的测试通过；验收状态：${next?.label || '可合入'}（${next?.estimatedProgress ?? 80}%）。`);
-              else notify('warn', `已记录当前 HEAD 的测试失败；验收状态：${next?.label || '阻塞'}。`);
+              notify(exitCode === 0 ? 'success' : 'warn', `${next?.testLabel || '已人工记录'} · ${next?.label || '请核对'}。`);
             });
             break;
           case 'refresh-branch-summary':
@@ -2742,7 +3035,7 @@ window.__ModuleLoader__.load({
               const result = await rpc('auditNode', { branchId, nodeId });
               await load();
               if (result.audit?.status === 'clean') {
-                setUi((prev) => ({ ...prev, dialog: { type: 'approve', branchId, nodeId, force: false } }));
+                setUi((prev) => ({ ...prev, dialog: { type: 'approve', branchId, nodeId, binding: evidenceBinding, force: false } }));
               } else {
                 notify('warn', result.retry
                   ? '审查发现偏离，已按 auto_retry 策略自动重试；请等待新结果。'
@@ -2750,7 +3043,7 @@ window.__ModuleLoader__.load({
               }
             });
             break;
-          case 'force-approve': setUi((prev) => ({ ...prev, dialog: { type: 'approve', branchId, nodeId, force: true } })); break;
+          case 'force-approve': setUi((prev) => ({ ...prev, dialog: { type: 'approve', branchId, nodeId, binding: evidenceBinding, force: true } })); break;
           case 'cold-restart': setUi((prev) => ({ ...prev, dialog: { type: 'cold', branchId, nodeId } })); break;
           case 'open-next-stage': {
             const stage = currentBranch?.nextStage;
@@ -2982,7 +3275,7 @@ window.__ModuleLoader__.load({
             break;
           case 'approve':
             void act(async () => {
-              const result = await rpc('approveNode', { branchId: dialog.branchId, nodeId: dialog.nodeId, force: dialog.force === true });
+              const result = await rpc('approveNode', { ...dialog.binding, force: dialog.force === true });
               await load(); closeDialog();
               notify('success', `已确认验收 ${result.commit?.shortSha || '（无改动）'}，尚未合并。`);
             });
@@ -3163,6 +3456,13 @@ window.__ModuleLoader__.load({
 
       if (!data) return h('div', { ref: rootRef, className: 'ar-root', onClick: handleClick, onKeyDown: undefined, dangerouslySetInnerHTML: { __html: renderOffline(offline) } });
 
+      if(data.initialized && ui.page && ui.page!=='map') {
+        const key=JSON.stringify([data.root,data.projectId,liveSessionId,ui.page,ui.initial]);
+        const props={key,data,sessionId:liveSessionId,initial:ui.initial||{},commits:ui.page==='commits',healthOnly:ui.page==='health'};
+        return h('div',{ref:rootRef,className:'ar-root vg-pages'},
+          h('div',{onClick:handleClick,dangerouslySetInnerHTML:{__html:renderTop(data)+pageNav(data,ui)}}),
+          !liveSessionId?h('p',null,'请先打开一个 DSH 对话。'):h(['files','commits'].includes(ui.page)?FileBrowser:Insights,props));
+      }
       const html = renderApp(data, ui);
       return h(React.Fragment, null,
         h('div', { ref: rootRef, className: 'ar-root', onClick: handleClick, onSubmit: handleSubmit, onPointerDown, onPointerMove, onPointerUp, onPointerCancel: onPointerUp, dangerouslySetInnerHTML: { __html: html } }),
@@ -3179,7 +3479,7 @@ window.__ModuleLoader__.load({
       // Pure view helpers are exposed here only for the offline regression
       // suite; the DSH loader ignores extra fields on a client module.
       __test: {
-        STAGE_REPORT_DEFINITION, reportPresentation, StageReportTimelineNode, ReportMedia, renderGraph, RoadmapPanel, ProjectPill,
+        FileBrowser, STAGE_REPORT_DEFINITION, reportPresentation, StageReportTimelineNode, ReportMedia, renderGraph, RoadmapPanel, ProjectPill,
         renderUnboundRoadmap,
         layoutGraph, dependencyEdgeMarkup, topologyEdgeRoute, fitGraphView, bindGraphResize, savedGraphView,
         TOPOLOGY_METRICS: { CARD_W, CARD_H, COL_GAP, ROW_GAP, GRAPH_PAD, HUB_W, HUB_H, HUB_GAP, MILESTONE_W, MILESTONE_GAP, DETOUR_LANE_STEP },

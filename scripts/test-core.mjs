@@ -1,8 +1,10 @@
+import { realpathSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { access, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import { tmpdir } from 'node:os';
 import test from 'node:test';
 import { git, gitOk, refExists, text } from '../lib/git.js';
 import { RoadmapService } from '../lib/roadmap-service.js';
@@ -13,6 +15,11 @@ import { apply as applyRoadmap, needsCrossProjectConfirmation } from '../index.j
 import { measureRunUsage } from '../lib/token-usage.js';
 
 const PARENT = { id: 'parent-session' };
+// Keep short source checkouts self-contained. For long paths, use the
+// process's approved temporary directory and a unique mkdtemp child.
+const localTmp = path.join(import.meta.dirname, '..', '.test-tmp');
+const fixtureBase = process.env.VG_TEST_ROOT ? path.resolve(process.env.VG_TEST_ROOT)
+  : localTmp.length > 90 && tmpdir().length < localTmp.length ? realpathSync(tmpdir()) : localTmp;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function deferred() {
@@ -38,11 +45,8 @@ async function waitFor(check, label = 'condition', timeout = 8000) {
 async function exists(file) { try { await access(file); return true; } catch { return false; } }
 
 async function makeProject(extra = {}) {
-  // Keep fixtures inside the workspace so the DSH Windows sandbox can run Git
-  // with the fixture as its working directory.
-  const fixtureBase = path.join(import.meta.dirname, '..', '.test-tmp');
   await mkdir(fixtureBase, { recursive: true });
-  const root = await mkdtemp(path.join(fixtureBase, 'ai-roadmap-test-'));
+  const root = await mkdtemp(path.join(fixtureBase, 'v-'));
   await mkdir(path.join(root, 'src'), { recursive: true });
   await writeFile(path.join(root, 'package.json'), '{"name":"fixture","private":true}\n');
   await writeFile(path.join(root, 'src', 'app.js'), 'export const app = true;\n');
@@ -913,9 +917,9 @@ test('Iteration: versions archive the old version, modules link to branches, and
 function v1id(state) { return state.versions.find((version) => version.label === 'v1.0').id; }
 
 test('Iteration: project binding prefers explicit sessions, never auto-binds reads or previews, supports many conversations per project', async () => {
-  const base = path.join(import.meta.dirname, '..', '.test-tmp');
+  const base = fixtureBase;
   await mkdir(base, { recursive: true });
-  const home = await mkdtemp(path.join(base, 'ai-roadmap-registry-'));
+  const home = await mkdtemp(path.join(base, 'vr-'));
   const alpha = path.join(home, 'alpha');
   const beta = path.join(home, 'beta');
   const nested = path.join(alpha, 'packages', 'web');
@@ -1038,9 +1042,9 @@ test('Iteration: project binding prefers explicit sessions, never auto-binds rea
 });
 
 test('Iteration: duplicate bindings use the newest explicit association and a rebind cleans orphan copies even with an empty cache', async () => {
-  const base = path.join(import.meta.dirname, '..', '.test-tmp');
+  const base = fixtureBase;
   await mkdir(base, { recursive: true });
-  const home = await mkdtemp(path.join(base, 'ai-roadmap-binding-conflict-'));
+  const home = await mkdtemp(path.join(base, 'vb-'));
   const alpha = path.join(home, 'alpha');
   const beta = path.join(home, 'beta');
   await mkdir(path.join(alpha, '.ai-roadmap'), { recursive: true });
@@ -2188,7 +2192,8 @@ test('No-diff acceptance: existing code may satisfy a node; approval needs expli
 test('Controller migration: one legacy association is safe to adopt, two associations require an explicit choice', async () => {
   const root = await makeProject();
   const other = await makeProject();
-  const stateDir = await mkdtemp(path.join(import.meta.dirname, '..', '.test-tmp', 'registry-'));
+  await mkdir(fixtureBase, { recursive:true });
+  const stateDir = await mkdtemp(path.join(fixtureBase, 'vr-'));
   const registry = new ProjectRegistry({ config: { registryFile: path.join(stateDir, 'registry.json') } });
   try {
     await mkdir(path.join(root, '.ai-roadmap'), { recursive: true });

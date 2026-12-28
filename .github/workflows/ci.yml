@@ -1,0 +1,56 @@
+name: Visible Git checks
+on:
+  pull_request:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: visible-git-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        node: [24]
+        include:
+          - os: ubuntu-latest
+            node: 26
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+      - name: Check manifest, entry points and packaged files
+        run: |
+          node --version
+          git --version
+          node scripts/check-package.mjs
+          mkdir -p verify
+          npm pack --ignore-scripts --pack-destination verify
+          tar -xzf verify/*.tgz -C verify
+          node scripts/check-package.mjs verify/package
+      - name: Run all suites from the unpacked plugin
+        working-directory: verify/package
+        run: npm test
+      - name: Exercise a deep Windows checkout with Chinese names and spaces
+        if: runner.os == 'Windows'
+        run: |
+          deep="verify/多级 空格/$(printf 'project-source-%.0s' {1..9})"
+          mkdir -p "$deep"
+          tar -xzf verify/*.tgz -C "$deep"
+          node --test-name-pattern="^Counter regression:" "$deep/package/scripts/test-core.mjs"
