@@ -19,7 +19,7 @@ const PARENT = { id: 'parent-session' };
 // process's approved temporary directory and a unique mkdtemp child.
 const localTmp = path.join(import.meta.dirname, '..', '.test-tmp');
 const fixtureBase = process.env.VG_TEST_ROOT ? path.resolve(process.env.VG_TEST_ROOT)
-  : localTmp.length > 90 && tmpdir().length < localTmp.length ? realpathSync(tmpdir()) : localTmp;
+  : localTmp.length > 90 && tmpdir().length < localTmp.length ? realpathSync.native(tmpdir()) : localTmp;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function deferred() {

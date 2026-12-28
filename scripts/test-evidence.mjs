@@ -1,6 +1,5 @@
-import { realpathSync } from 'node:fs';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -19,9 +18,11 @@ const sample = [
 ].join('\n');
 
 async function fixture(t) {
-  const base = path.resolve(process.env.VG_TEST_ROOT || realpathSync(tmpdir()));
-  await mkdir(base, { recursive: true });
-  const root = await mkdtemp(path.join(base, 'vge-'));
+  const requested = path.resolve(process.env.VG_TEST_ROOT || tmpdir());
+  await mkdir(requested, { recursive: true });
+  const base = await realpath(requested);
+  const root = await realpath(await mkdtemp(path.join(base, 'vge-')));
+  assert.equal(path.dirname(root), base);
   t.after(async () => {
     assert.equal(path.dirname(root), base);
     assert.match(path.basename(root), /^vge-[a-z0-9]+$/i);
