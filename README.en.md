@@ -6,7 +6,7 @@
 <p align="center">Visual AI development roadmaps for DeepSeek Harness</p>
 <p align="center"><a href="README.md">中文</a> · <b>English</b></p>
 <p align="center">
-  <a href="https://github.com/Flinco666/visible-git/archive/refs/heads/main.zip"><img src="https://img.shields.io/badge/version-v0.3.2--alpha.3-27786c" alt="Source version"></a>
+  <a href="https://github.com/Flinco666/visible-git/archive/refs/heads/main.zip"><img src="https://img.shields.io/badge/version-v0.4.0--alpha.1-27786c" alt="Source version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
   <img src="https://img.shields.io/badge/host-DeepSeek%20Harness-4668a5" alt="DeepSeek Harness">
 </p>
@@ -20,9 +20,21 @@ A visual AI development roadmap and Git branch collaboration plugin for DeepSeek
 
 **Requirements → AI plan → parallel branch development → stage reports → user acceptance → confirmed merge**
 
+## What’s new in v0.4.0-alpha.1
+
+- Short, project-local worktree paths. Existing worktrees are preserved. Each Git invocation uses long-path support on Windows without changing global Git settings.
+- Read-only Files and Commits views with bounded previews, search, image previews, diffs and verified historical receipts. Project, branch and session identities are checked by the host. Explorer/VS Code actions are limited to verified directories.
+- Test evidence distinguishes actual local results, manual records and executor reports. Run the built-in Node test runner only on trusted project code. Failed and interrupted current tests block acceptance. Merge requires an explicit human decision and fresh Git state.
+- Environment diagnostics, interrupted-work recovery, stage file summaries and developer statistics. Export acceptance reports locally in Markdown, HTML or JSON; sensitive material is omitted by default. Token metrics depend on actual host telemetry.
+- CI checks and package verification cover Windows, Linux and macOS runners. The local path fallback cannot remove all operating-system path limits.
+
+![Read-only file browser](docs/assets/alpha4-files.png)
+
+![Development statistics](docs/assets/alpha4-metrics.png)
+
 ## Install and use
 
-1. Use DSH 0.4.0-rc.1 or 0.3.0-rc.3 with Node.js 24 and Git. On Windows, Alpha.3 was tested on the 0.4.0-rc.1 Web Host for installation, authentication, project and branch creation, and roadmap display and zoom. Live model execution and merging were not retested on this host.
+1. Use DSH 0.4.0-rc.1 with Node.js 24 or later and Git. This alpha was exercised in the Windows Web Host. The manifest retains previous 0.3.0-rc.3 compatibility; that host and other platforms require separate host validation.
 2. Extract the package to a permanent directory. In the DSH plugin manager, choose third-party installation and enter the directory containing `package.json` and `cordis.patch.yml`. The existing plugin ID is `@local/ai-roadmap`.
 3. Open AI 路线图 in the sidebar. Initialize an independent repository or explicitly associate an existing project.
 4. Describe the requirements and inspect the branches, allowed paths, and dependencies. Confirm the plan and decide whether to start work. Branches and worktrees are created upon execution.

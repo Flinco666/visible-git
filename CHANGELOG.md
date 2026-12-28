@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.4.0-alpha.1
+
+- Add verified project-local short worktree paths, legacy path recovery, health checks and per-process Git long-path support.
+- Add read-only project/branch file trees, search, previews, changes, commits, and historical report links under explicit project/session ownership checks.
+- Strengthen test evidence and user acceptance gates, including interrupted runs, dirty worktrees and changed merge previews.
+- Add local Node test execution for trusted projects, timing and token statistics, and private-by-default Markdown, HTML and JSON reports.
+- Add package verification and cross-platform CI. Real host verification focused on Windows DSH 0.4.0-rc.1.
+
+
 ## v0.3.2-alpha.3
 
 - 新增 DSH 0.4.0-rc.1 安装支持，保留 0.3.0-rc.3。无需版本豁免。插件 ID、项目数据格式和运行代码保持不变。

@@ -8,7 +8,7 @@
 <p align="center">让 AI 去做 Git 的事，让你看见每条开发路线的进度与成果。</p>
 <p align="center"><b>中文</b> · <a href="README.en.md">English</a></p>
 <p align="center">
-  <a href="https://github.com/Flinco666/visible-git/archive/refs/heads/main.zip"><img src="https://img.shields.io/badge/version-v0.3.2--alpha.3-27786c" alt="Source version"></a>
+  <a href="https://github.com/Flinco666/visible-git/archive/refs/heads/main.zip"><img src="https://img.shields.io/badge/version-v0.4.0--alpha.1-27786c" alt="Source version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
   <img src="https://img.shields.io/badge/host-DeepSeek%20Harness-4668a5" alt="DeepSeek Harness">
 </p>
@@ -22,9 +22,21 @@ DeepSeek Harness（DSH）的 AI 开发路线图与 Git 分支协作插件。将�
 
 **需求 → AI 规划 → 并行分支开发 → 阶段汇报 → 用户验收 → 确认合并**
 
+## v0.4.0-alpha.1 新功能
+
+- 新分支在项目内使用短路径，现有工作树继续兼容。Windows Git 子进程使用长路径参数，不调整全局配置。
+- 项目文件和提交记录增加只读文件树、搜索、图片、代码预览、差异和历史汇报。服务端校验项目、分支、会话以及真实 Git 目录。资源管理器与 VS Code 只打开已核对目录。
+- 测试证据区分本机执行、人工记录及 Agent 自报。内置 Node 测试仅用于用户确认信任的代码。当前测试失败或中断阻止验收，合并需人工审批及重新检查 Git 现场。
+- 新增环境诊断、中断后保留现场、阶段文件摘要、时间和资源统计，以及本机导出 Markdown、HTML、JSON 验收报告。默认隐藏敏感资料，Token 以实际宿主数据为准。
+- 增加 Windows、Linux、macOS 的 CI 与安装包检查。本地短路径无法消除所有操作系统路径限制。
+
+![只读文件浏览](docs/assets/alpha4-files.png)
+
+![开发统计](docs/assets/alpha4-metrics.png)
+
 ## 使用方法
 
-1. 使用 DSH 0.4.0-rc.1 或 0.3.0-rc.3、Node.js 24 和 Git。Alpha.3 在 Windows 的 0.4.0-rc.1 Web 宿主上验证了安装、鉴权、立项、新建分支、路线图显示和缩放。新版宿主下尚未重测真实模型执行与合并。
+1. 使用 DSH 0.4.0-rc.1、Node.js 24 或以上及 Git。本版在 Windows Web 宿主中进行实机验证，清单保留 0.3.0-rc.3 兼容声明，旧宿主与其他平台仍需独立实机验证。
 2. 解压安装包，在 DSH 插件管理中选择「安装第三方插件」，输入包含 `package.json` 和 `cordis.patch.yml` 的目录。插件 ID 为 `@local/ai-roadmap`。
 3. 打开侧栏「AI 路线图」，在独立 Git 仓库立项或显式关联已有项目。
 4. 给出完整需求，检查规划的分支、文件范围与依赖；确认方案后决定是否开工。开工时创建 Git 分支与 worktree。

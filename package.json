@@ -1,6 +1,6 @@
 {
   "name": "@local/ai-roadmap",
-  "version": "0.3.2-alpha.3",
+  "version": "0.4.0-alpha.1",
   "private": true,
   "type": "module",
   "description": "AI 编程总控与分支状态机：在主对话里管理总目标、并行分支、WIP 存档、冷重启与 Squash 合并。",
@@ -24,7 +24,7 @@
     "README.en.md",
     "README.zh-CN.md",
     "CHANGELOG.md",
-    "scripts/test-core.mjs",
+    "scripts/*.mjs",
     "icon.png",
     "screenshots.json"
   ],
@@ -41,7 +41,7 @@
     }
   },
   "scripts": {
-    "test": "node scripts/test-core.mjs"
+    "test": "node --test --test-concurrency=1 \"scripts/test-*.mjs\""
   },
   "license": "MIT",
   "repository": {
