@@ -6,11 +6,11 @@
 <p align="center">Visual AI development roadmaps for DeepSeek Harness</p>
 <p align="center"><a href="README.md">中文</a> · <b>English</b></p>
 <p align="center">
-  <a href="https://github.com/Flinco666/visible-git/releases/tag/v0.3.1-alpha.2"><img src="https://img.shields.io/badge/release-v0.3.1--alpha.2-27786c" alt="Alpha release"></a>
+  <a href="https://github.com/Flinco666/visible-git/archive/refs/heads/main.zip"><img src="https://img.shields.io/badge/version-v0.3.2--alpha.3-27786c" alt="Source version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
   <img src="https://img.shields.io/badge/host-DeepSeek%20Harness-4668a5" alt="DeepSeek Harness">
 </p>
-<p align="center"><a href="https://github.com/Flinco666/visible-git/releases/tag/v0.3.1-alpha.2">Download Alpha.2</a> · <a href="#install-and-use">Installation</a> · <a href="CHANGELOG.md">Changelog</a></p>
+<p align="center"><a href="https://github.com/Flinco666/visible-git/archive/refs/heads/main.zip">Download main ZIP</a> · <a href="#install-and-use">Installation</a> · <a href="CHANGELOG.md">Changelog</a></p>
 
 ### Do the Git thing. See the Git thing.
 
@@ -22,7 +22,7 @@ A visual AI development roadmap and Git branch collaboration plugin for DeepSeek
 
 ## Install and use
 
-1. Prepare DSH, Node.js 24 and Git 2.55. Alpha.2 was tested with the Windows DSH 0.3.0-rc.3 Web Host, Node.js 24.21.0 and Git 2.55.0.windows.3. Other environments require separate verification.
+1. Use DSH 0.4.0-rc.1 or 0.3.0-rc.3 with Node.js 24 and Git. On Windows, Alpha.3 was tested on the 0.4.0-rc.1 Web Host for installation, authentication, project and branch creation, and roadmap display and zoom. Live model execution and merging were not retested on this host.
 2. Extract the package to a permanent directory. In the DSH plugin manager, choose third-party installation and enter the directory containing `package.json` and `cordis.patch.yml`. The existing plugin ID is `@local/ai-roadmap`.
 3. Open AI 路线图 in the sidebar. Initialize an independent repository or explicitly associate an existing project.
 4. Describe the requirements and inspect the branches, allowed paths, and dependencies. Confirm the plan and decide whether to start work. Branches and worktrees are created upon execution.

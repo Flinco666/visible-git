@@ -8,11 +8,11 @@
 <p align="center">让 AI 去做 Git 的事，让你看见每条开发路线的进度与成果。</p>
 <p align="center"><b>中文</b> · <a href="README.en.md">English</a></p>
 <p align="center">
-  <a href="https://github.com/Flinco666/visible-git/releases/tag/v0.3.1-alpha.2"><img src="https://img.shields.io/badge/release-v0.3.1--alpha.2-27786c" alt="Alpha release"></a>
+  <a href="https://github.com/Flinco666/visible-git/archive/refs/heads/main.zip"><img src="https://img.shields.io/badge/version-v0.3.2--alpha.3-27786c" alt="Source version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
   <img src="https://img.shields.io/badge/host-DeepSeek%20Harness-4668a5" alt="DeepSeek Harness">
 </p>
-<p align="center"><a href="https://github.com/Flinco666/visible-git/releases/tag/v0.3.1-alpha.2">下载 Alpha.2</a> · <a href="#使用方法">使用方法</a> · <a href="CHANGELOG.md">更新日志</a></p>
+<p align="center"><a href="https://github.com/Flinco666/visible-git/archive/refs/heads/main.zip">下载 main 源码包</a> · <a href="#使用方法">使用方法</a> · <a href="CHANGELOG.md">更新日志</a></p>
 
 ### Do the Git thing. See the Git thing.
 
@@ -24,7 +24,7 @@ DeepSeek Harness（DSH）的 AI 开发路线图与 Git 分支协作插件。将�
 
 ## 使用方法
 
-1. 安装 DSH、Node.js 24 和 Git 2.55。Alpha.2 已在 Windows 版 DSH 0.3.0-rc.3 Web Host、Node.js 24.21.0 和 Git 2.55.0.windows.3 验证，其他宿主环境待测。
+1. 使用 DSH 0.4.0-rc.1 或 0.3.0-rc.3、Node.js 24 和 Git。Alpha.3 在 Windows 的 0.4.0-rc.1 Web 宿主上验证了安装、鉴权、立项、新建分支、路线图显示和缩放。新版宿主下尚未重测真实模型执行与合并。
 2. 解压安装包，在 DSH 插件管理中选择「安装第三方插件」，输入包含 `package.json` 和 `cordis.patch.yml` 的目录。插件 ID 为 `@local/ai-roadmap`。
 3. 打开侧栏「AI 路线图」，在独立 Git 仓库立项或显式关联已有项目。
 4. 给出完整需求，检查规划的分支、文件范围与依赖；确认方案后决定是否开工。开工时创建 Git 分支与 worktree。
