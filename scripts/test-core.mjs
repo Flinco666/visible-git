@@ -2318,7 +2318,7 @@ test('Timeline report: real receipts stay outside process disclosure and normali
     ? [value.props?.className, ...(value.props?.className ? [] : []), ...(value.children || []).map(text)].join(' ') : '');
   const rendered = text(view);
   assert.match(rendered, /学习日程首版页面/);
-  assert.match(rendered, /阻塞/);
+  assert.match(rendered, /当前状态无法确认/);
   assert.match(rendered, /review\.bundle/);
   assert.doesNotMatch(rendered, /时间线原型 · 测试数据/, 'real reports never show the prototype test label');
   const folds = [];
@@ -3306,6 +3306,58 @@ async function earlyCommit(cwd) {
   await gitOk(cwd,['add','--','src/result.js']);
   await gitOk(cwd,['commit','-m','external']);
 }
+
+test('Historical acceptance: approval is bound to the report run and the reviewed code', async () => {
+  await runFixture(earlyCommit, async ({ root, service, branch, node, ids }) => {
+    const report = branch.stageReports[0];
+    const result = await service.approveNode(ids);
+    const reloaded = new RoadmapService({ root });
+    const saved = (await reloaded.getState()).branches.find(item => item.id === branch.id).stageReports[0];
+    assert.equal(saved.manualAcceptance.status, 'verified');
+    assert.equal(saved.manualAcceptance.reportId, report.id);
+    assert.equal(saved.manualAcceptance.runId, node.run.runId);
+    assert.equal(saved.manualAcceptance.nodeId, node.id);
+    assert.equal(saved.manualAcceptance.reportedSha, report.snapshot.headSha);
+    assert.equal(saved.manualAcceptance.reviewedSha, report.snapshot.headSha);
+    assert.equal(saved.manualAcceptance.approvedSha, result.commit.sha);
+    assert.equal(saved.manualAcceptance.by, 'user');
+  });
+});
+
+test('Historical acceptance: changes after a report cannot be attributed to its snapshot', async () => {
+  await runFixture(earlyCommit, async ({ service, branch, ids }) => {
+    await writeFile(path.join(branch.worktreePath, 'src/result.js'), 'export const value = 2;\n');
+    await service.approveNode(ids);
+    const saved = (await service.getState()).branches.find(item => item.id === branch.id).stageReports[0];
+    assert.equal(saved.manualAcceptance.status, 'unconfirmed');
+    assert.equal(saved.manualAcceptance.reportedSha, saved.snapshot.headSha);
+    assert.ok(saved.manualAcceptance.approvedSha);
+    const preview = await service.previewMerge(ids);
+    assert.equal(preview.status, 'ready');
+    const merged = await service.confirmMerge({ ...ids, requestId: preview.id });
+    const delivered = (await service.getState()).branches.find(item => item.id === branch.id).stageReports[0];
+    assert.equal(delivered.deliveryResult.sourceSha, saved.manualAcceptance.approvedSha);
+    assert.equal(delivered.deliveryResult.mergedSha, merged.mergedSha);
+  });
+});
+
+test('Historical delivery: only a successful merge persists the matching report delivery', async () => {
+  await runFixture(earlyCommit, async ({ root, service, branch, ids }) => {
+    const report = branch.stageReports[0];
+    const approval = await service.approveNode(ids);
+    const preview = await service.previewMerge(ids);
+    assert.equal(preview.status, 'ready');
+    assert.equal((await service.getState()).branches.find(item => item.id === branch.id).stageReports[0].deliveryResult, undefined);
+    const merged = await service.confirmMerge({ ...ids, requestId: preview.id });
+    const reloaded = new RoadmapService({ root });
+    const saved = (await reloaded.getState()).branches.find(item => item.id === branch.id).stageReports[0];
+    assert.equal(saved.deliveryResult.status, 'delivered');
+    assert.equal(saved.deliveryResult.reportId, report.id);
+    assert.equal(saved.deliveryResult.runId, report.runId);
+    assert.equal(saved.deliveryResult.sourceSha, approval.commit.sha);
+    assert.equal(saved.deliveryResult.mergedSha, merged.mergedSha);
+  });
+});
 
 test('Review: preserve clean external commit, detect changed source after merge preview', async()=>{
   await runFixture(earlyCommit,async({service,branch,node,ids})=>{

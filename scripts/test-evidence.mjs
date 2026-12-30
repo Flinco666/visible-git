@@ -87,6 +87,11 @@ test('Evidence: trusted process, old receipts, no self-approval, current manual 
   assert.equal(measured.evidence.test.runId, args.runId);
   assert.equal(measured.evidence.test.source, 'node_test');
   assert.equal(measured.acceptance.status, 'awaiting_acceptance');
+  const archivedTest = (await saved()).branches[0].stageReports[0].testEvidence;
+  assert.equal(archivedTest.reportId, report.id);
+  assert.equal(archivedTest.runId, report.runId);
+  assert.equal(archivedTest.sha, report.snapshot.headSha);
+  assert.equal(archivedTest.result, 'passed');
   assert.equal((await service.previewMerge(ids)).status, 'blocked');
   const approved = await service.approveNode(args);
   assert.equal(approved.status, 'done');
@@ -134,6 +139,7 @@ test('Evidence: dirty edit, creation, deletion, rerun race, interrupted tests an
   assert.notEqual(clean.fingerprint, dirty.fingerprint);
   const failed = await service.runLocalTests(dirty);
   assert.equal(failed.acceptance.testStatus, 'failed');
+  assert.equal((await saved()).branches[0].stageReports[0].testEvidence.result, 'passed');
   assert.equal(failed.evidence.test.failureKind, 'assertion');
   await assert.rejects(service.approveNode({ ...dirty, force: true }), /测试失败/);
   await assert.rejects(service.recordTestEvidence({ ...dirty, exitCode: 0 }), /手动记录/);

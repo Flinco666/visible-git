@@ -17,7 +17,7 @@ assert.equal(manifest.dsh.bundle.patch, './cordis.patch.yml');
 assert.equal(manifest.dsh.client.platform, 'web');
 assert.ok(manifest.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-conversation'));
 assert.equal(manifest.engines.node, '>=24');
-assert.ok(manifest.engines.dsh.includes('0.4.0-rc.1'));
+assert.equal(manifest.engines.dsh, '0.4.0-rc.2');
 assert.equal(manifest.license, 'MIT');
 assert.match(await load('cordis.patch.yml'), /name: ['"]@local\/ai-roadmap['"]/);
 assert.match(await load('client/client.js'), /id: ['"]@local\/ai-roadmap['"]/);

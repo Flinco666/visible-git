@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.4.0-alpha.2
+
+- Declare DSH 0.4.0-rc.2 for this release after Windows Web Host testing.
+- Keep the latest stage report in sync with current acceptance, and show an unknown state when the live query fails.
+- Preserve report-specific human approval and successful delivery evidence. Older receipts show historical outcomes when their identities and code evidence match, and mark missing evidence as unconfirmed.
+- 将人工验收与汇报、执行轮次及代码版本关联，合并成功后保存交付记录。历史证据不足时显示无法确认。
+
 ## v0.4.0-alpha.1
 
 - Add verified project-local short worktree paths, legacy path recovery, health checks and per-process Git long-path support.

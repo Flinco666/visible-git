@@ -1,6 +1,6 @@
 {
   "name": "@local/ai-roadmap",
-  "version": "0.4.0-alpha.1",
+  "version": "0.4.0-alpha.2",
   "private": true,
   "type": "module",
   "description": "AI 编程总控与分支状态机：在主对话里管理总目标、并行分支、WIP 存档、冷重启与 Squash 合并。",
@@ -50,6 +50,6 @@
   },
   "engines": {
     "node": ">=24",
-    "dsh": "0.3.0-rc.3 || 0.4.0-rc.1"
+    "dsh": "0.4.0-rc.2"
   }
 }

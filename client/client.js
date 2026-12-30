@@ -1814,7 +1814,9 @@ window.__ModuleLoader__.load({
       const { r, stage, completed, completedText, issues, rawBlocks, artifacts, nextTarget, nextTitle, nextPrompt,
         originalReply, confirmation, acceptance, acceptanceTone, branchTitle, stageLabel, summary, time, hasNext } = p;
       const [latest, setLive] = useState(null);
-      const live = latest?.root===r.projectId && latest?.viewSession===LIVE.sessionId ? latest : null;
+      const viewSession = useLiveSession();
+      const requestNumber = useRef(0);
+      const live = latest?.root===r.projectId && latest?.viewSession===viewSession ? latest : null;
       const [busy, setBusy] = useState('');
       const [notice, setNotice] = useState('');
       const [intent, setIntent] = useState('');
@@ -1824,29 +1826,77 @@ window.__ModuleLoader__.load({
       const stageScopeRef = useRef(null);
       const reportId = r.reportId || '';
       const refresh = useCallback(async () => {
-        if (!reportId || r.prototype || !LIVE.sessionId) return null;
-        try { const viewSession=LIVE.sessionId; const next = await getState(r.projectId); if (viewSession===LIVE.sessionId) setLive({...next,viewSession}); return next; } catch { return null; }
-      }, [reportId, r.prototype, r.projectId, r.branchId, LIVE.sessionId]);
+        if (!reportId || r.prototype || !viewSession) return null;
+        const request = ++requestNumber.current;
+        try {
+          const next = await getState(r.projectId, { sessionId: viewSession, signal: AbortSignal.timeout(20000) });
+          if (request === requestNumber.current && viewSession === LIVE.sessionId) setLive({ ...next, viewSession, unavailable: false });
+          return next;
+        } catch {
+          if (request === requestNumber.current && viewSession === LIVE.sessionId) setLive(previous => previous ? { ...previous, unavailable: true } : null);
+          return null;
+        }
+      }, [reportId, r.prototype, r.projectId, viewSession]);
       useEffect(() => {
-        if (!reportId || r.prototype) return undefined;
-        let alive = true;
-        const viewSession=LIVE.sessionId; const pull = async () => { try { const next = await getState(r.projectId); if (alive && viewSession===LIVE.sessionId) setLive({...next,viewSession}); } catch { /* next poll */ } };
-        void pull();
-        const timer = setInterval(pull, 6500);
-        return () => { alive = false; clearInterval(timer); };
-      }, [reportId, r.prototype, r.projectId, r.branchId, LIVE.sessionId]);
+        if (!reportId || r.prototype || !viewSession) return undefined;
+        let stopped = false;
+        let timer;
+        const poll = async () => {
+          await refresh();
+          if (!stopped) timer = setTimeout(poll, 6500);
+        };
+        void poll();
+        return () => { stopped = true; requestNumber.current++; clearTimeout(timer); };
+      }, [reportId, r.prototype, viewSession, refresh]);
       const inbox = live?.reportInbox?.find((item) => item.id === reportId) || null;
       const branchNow = live?.branches?.find((item) => item.id === r.branchId) || null;
-      const currentStage = inbox?.currentNextStage || branchNow?.nextStage || null;
+      const reports = branchNow?.stageReports;
+      const reportIndex = Array.isArray(reports) ? reports.findIndex(item => item.id === reportId) : -1;
+      const newestReport = Array.isArray(reports) ? [...reports].sort((a, b) =>
+        String(a.startedAt || a.at || '').localeCompare(String(b.startedAt || b.at || '')) ||
+        String(a.at || '').localeCompare(String(b.at || '')) || String(a.id).localeCompare(String(b.id))).at(-1) : null;
+      const historical = reportIndex >= 0 && newestReport?.id !== reportId;
+      const currentStage = !historical && !live?.unavailable ? inbox?.currentNextStage || branchNow?.nextStage || null : null;
       const media = inbox?.media || r.media || [];
-      const currentNode = branchNow?.nodes?.find(n => n.id === r.nodeId);
-      const reasons = branchNow?.acceptance?.reasons || r.reasons || [];
-      const auditState = currentNode?.audit?.status || r.auditStatus;
-      const displayAcceptance = inbox?.currentAcceptance?.label || branchNow?.acceptance?.label || acceptance;
+      const currentNode = historical || live?.unavailable ? null : branchNow?.nodes?.find(n => n.id === r.nodeId);
+      const legacyApproval = reportIndex >= 0 ? branchNow?.nodes?.find(n => n.id === r.nodeId)?.approval : null;
+      const legacyMatches = legacyApproval?.by === 'user' && legacyApproval.projectId === live?.projectId &&
+        legacyApproval.branchId === r.branchId && legacyApproval.nodeId === r.nodeId && legacyApproval.runId === r.runId &&
+        reports[reportIndex]?.snapshot?.clean === true && legacyApproval.sha &&
+        legacyApproval.sha === reports[reportIndex].snapshot.headSha;
+      const reportApproval = reportIndex >= 0 ? reports[reportIndex].manualAcceptance || (legacyMatches ? {
+        ...legacyApproval, reportId, status: 'verified', reportedSha: legacyApproval.sha,
+        reviewedSha: legacyApproval.sha, approvedSha: legacyApproval.sha,
+      } : null) : null;
+      const recordedTest = reportIndex >= 0 ? (reports[reportIndex].testEvidence || branchNow?.evidence?.test) : null;
+      const matchingTest = recordedTest && recordedTest.projectId === live?.projectId &&
+        recordedTest.branchId === r.branchId && recordedTest.nodeId === r.nodeId && recordedTest.runId === r.runId &&
+        (!recordedTest.reportId || recordedTest.reportId === reportId) && !recordedTest.dirty &&
+        reports[reportIndex].snapshot?.clean === true && recordedTest.sha === reports[reportIndex].snapshot.headSha &&
+        (!recordedTest.endFingerprint || recordedTest.endFingerprint === recordedTest.fingerprint);
+      const recordedTestLabel = matchingTest ? ({ passed: '本机测试通过', manual_pass: '人工记录通过',
+        failed: '测试失败', interrupted: '执行中断', stale: '已过期', not_run: '未执行' }[recordedTest.result] || '待核实') : '';
+      const matchingApproval = reportApproval?.reportId === reportId && reportApproval.projectId === live?.projectId &&
+        reportApproval.branchId === r.branchId && reportApproval.nodeId === r.nodeId &&
+        reportApproval.runId === r.runId && reportApproval.approvedSha && reportApproval.by === 'user';
+      const verifiedApproval = matchingApproval && reportApproval.status === 'verified' &&
+        reports[reportIndex].snapshot?.clean === true && reportApproval.reportedSha &&
+        reportApproval.reportedSha === reports[reportIndex].snapshot?.headSha &&
+        reportApproval.reviewedSha === reportApproval.reportedSha;
+      const delivery = reportIndex >= 0 ? reports[reportIndex].deliveryResult : null;
+      const delivered = delivery?.status === 'delivered' && delivery.projectId === live?.projectId &&
+        delivery.branchId === r.branchId && delivery.nodeId === r.nodeId && delivery.runId === r.runId &&
+        delivery.reportId === reportId && delivery.sourceSha && delivery.mergedSha &&
+        matchingApproval && ['verified', 'unconfirmed'].includes(reportApproval.status) && reportApproval.approvedSha === delivery.sourceSha;
+      const reasons = historical || live?.unavailable ? [] : (branchNow?.acceptance?.reasons || []);
+      const auditState = historical ? (reports[reportIndex].auditStatus || r.auditStatus) : currentNode?.audit?.status || r.auditStatus;
+      const displayAcceptance = delivered ? '已交付' : historical ? (verifiedApproval ? '用户已验收'
+        : matchingApproval && reportApproval.status === 'unconfirmed' ? '用户已验收后续代码，汇报代码验收无法确认' : '历史人工验收结果无法确认')
+        : r.prototype ? acceptance : !live?.unavailable && (inbox?.currentAcceptance?.label || branchNow?.acceptance?.label) || '当前状态无法确认';
       const displayAcceptanceTone = /通过|已合入|可合入|已交付/.test(displayAcceptance) ? 'is-pass'
         : /阻塞|失败/.test(displayAcceptance) ? 'is-blocked'
           : /待验收|等待|过期/.test(displayAcceptance) ? 'is-pending' : '';
-      const actionable = !r.prototype && !!LIVE.sessionId && !!inbox && !!currentStage && !inbox.stale;
+      const actionable = !delivered && !historical && !live?.unavailable && !r.prototype && !!LIVE.sessionId && !!inbox && !!currentStage && !inbox.stale;
       const showActions = !r.prototype && !!r.projectId && !!r.runId && !!r.nodeId && !!reportId;
       const act = async (name, input) => {
         if (busy) return;
@@ -1871,9 +1921,9 @@ window.__ModuleLoader__.load({
         h('button', { type: 'button', className: 'primary', disabled: !!busy || !actionable || displayAcceptance === '阻塞' || currentStage?.scope?.length === 0, title: !live ? '正在同步当前状态…' : inbox?.stale ? '报告已处理或已被后续阶段替代，不能再次派发' : !inbox ? '当前主对话没有找到这条待处理报告' : '', onClick: () => { setIntent(intent === 'continue' ? '' : 'continue'); setNotice(''); } }, busy === 'continueStage' ? '正在确认…' : '继续开发'),
         h('button', { type: 'button', disabled: !!busy || !actionable, onClick: () => { setEditing(!editing); setIntent('edit'); setDraft(currentStage?.draftPrompt || currentStage?.prompt || nextPrompt); } }, '编辑提示词'),
         h('button', { type: 'button', disabled: !!busy || !actionable || currentNode?.status === 'done' || !!currentNode?.scopeRepair, 'aria-expanded': intent === 'revision', onClick: () => { setIntent(intent === 'revision' ? '' : 'revision'); setEditing(false); setNotice(''); } }, '提出修改'),
-        h('button', { type: 'button', disabled: !!busy || !inbox || inbox.stale, onClick: () => act('deferStageReport', { reportId, branchId: r.branchId, projectId: r.projectId }) }, busy === 'deferStageReport' ? '处理中…' : '稍后处理'),
-        h('button', { type: 'button', disabled: !!busy || !inbox || !inbox.unread, onClick: () => act('markReportsRead', { reportId }) }, '标记已读'),
-        !actionable && live ? h('span', { className: 'ar-tl-stale' }, inbox?.stale ? '本报告已处理或已失效，仅保留历史记录，不能再次派发。' : '报告已过期或没有可继续的下一阶段。') : null,
+        h('button', { type: 'button', disabled: !!busy || historical || delivered || live?.unavailable || !inbox || inbox.stale, onClick: () => act('deferStageReport', { reportId, branchId: r.branchId, projectId: r.projectId }) }, busy === 'deferStageReport' ? '处理中…' : '稍后处理'),
+        h('button', { type: 'button', disabled: !!busy || historical || delivered || live?.unavailable || !inbox || !inbox.unread, onClick: () => act('markReportsRead', { reportId }) }, '标记已读'),
+        !actionable && live && !live.unavailable && !delivered ? h('span', { className: 'ar-tl-stale' }, inbox?.stale ? '本报告已处理或已失效，仅保留历史记录，不能再次派发。' : '报告已过期或没有可继续的下一阶段。') : null,
         notice ? h('p', { className: /失败|错误|不能|过期|阻塞/.test(notice) ? 'ar-tl-note ar-tl-stale' : 'ar-tl-note ar-tl-ok', role: 'status' }, notice) : null,
         intent === 'continue' && actionable && currentStage ? h('div', { className: 'ar-tl-panel' },
           h('strong', null, '确认继续开发'),
@@ -1907,6 +1957,7 @@ window.__ModuleLoader__.load({
         h('span', null, branchTitle),
         stageLabel ? h('span', { 'aria-hidden': 'true' }, '·') : null,
         stageLabel ? h('span', null, stageLabel) : null,
+        historical ? h('em', null, '历史汇报') : null,
         r.prototype ? h('em', { className: 'ar-timeline-report-test' }, '时间线原型 · 测试数据') : null,
         time ? h('time', { dateTime: new Date(r.at || r.time).toISOString() }, time) : null);
       const content = [
@@ -1927,10 +1978,13 @@ window.__ModuleLoader__.load({
           h('p',null,stage.tests?.length ? '执行器自报 · ' + stage.tests.map(t => t.command + ' (' + (t.exitCode ?? '无退出码') + ')').join('、') : '未提供执行器测试结果'),
           r.execution ? h('p',null,'本轮执行 · ' + (r.execution === 'completed' ? '已结束' : '异常结束') + '　节点 · ' + (STATUS_LABEL[currentNode?.status || r.nodeStatus] || '待核实')) : null,
           h('p',null,'本地审计 · ' + (auditState === 'warning' ? '有异常' : auditState === 'clean' ? '通过' : '待核实'),
-            branchNow?.evidence?.test?.runId === r.runId && r.runId ? ' · ' + (branchNow.acceptance?.testLabel || '待核实') : '')),
+            recordedTestLabel ? ' · ' + recordedTestLabel : '')),
         h('section', { key: 'acceptance', className: 'ar-timeline-report-section' },
-          h('h4', null, '当前验收状态'),
+          h('h4', null, historical ? '历史验收结果' : '当前验收状态'),
           h('p', null, h('span', { className: `ar-timeline-report-accept ${displayAcceptanceTone}` }, displayAcceptance)),
+          historical && matchingApproval ? h('p', null, `验收提交 ${reportApproval.approvedSha.slice(0, 8)} · ${reportApproval.at}`) : null,
+          delivered ? h('p', null, `交付提交 ${delivery.mergedSha.slice(0, 8)} · ${delivery.at}`) : null,
+          delivered && !verifiedApproval ? h('p', null, '用户验收并交付了后续代码，无法确认与汇报时代码一致。') : null,
           reasons.length ? h('p',null,reasons.join('；')) : null,
           (auditState === 'warning' || currentNode?.scopeRepairRecord) && rawBlocks.length ? h('div', { className: 'ar-timeline-report-issues' },
             h('p', { className: 'ar-timeline-report-issues-title' }, 'Agent 原始自报 · 当前路径审计以上方本地结果为准'),
