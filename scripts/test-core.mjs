@@ -331,6 +331,26 @@ test('Token regression: metrics keep the result breakdown when child telemetry i
       [100, null, null, 0, null]);
     assert.deepEqual(await record('r11', { usage: { totalTokens: 100, outputTokens: 20 } }, [call]),
       [100, 80, 20, 60, null]);
+    // With no output in the result, its input is still a constraint: it can
+    // be either aggregate input or non-cached input, never a third split.
+    assert.deepEqual(await record('r12', { usage: { totalTokens: 100, inputTokens: 90 } }, [call]),
+      [100, null, null, null, null]);
+    assert.deepEqual(await record('r13', { usage: { totalTokens: 100, inputTokens: 20 } }, [call]),
+      [100, 80, 20, 60, null]);
+    assert.deepEqual(await record('r14', { tokenUsage: { total_tokens: 100, prompt_tokens: 80 } }, [call]),
+      [100, 80, 20, 60, null]);
+    assert.deepEqual(await record('r15', { tokenUsage: { total_tokens: 100, prompt_tokens: 50 } }, [call]),
+      [100, null, null, null, null]);
+    // A child call exposing input without the corresponding output cannot
+    // donate its cache count to a different input/output split.
+    assert.deepEqual(await record('r16', { usage: { totalTokens: 100, outputTokens: 90 } },
+      [{ totalTokens: 100, inputTokens: 80, cacheReadTokens: 5 }]), [100, 10, 90, null, null]);
+    assert.deepEqual(await record('r17', { usage: { totalTokens: 100, inputTokens: 110 } }, [call]),
+      [100, null, null, null, null]);
+    assert.deepEqual(await record('r18', { usage: { totalTokens: 100, inputTokens: 10, cacheWriteTokens: 100 } }),
+      [100, null, null, null, null]);
+    assert.deepEqual(await record('r19', { usage: { totalTokens: 100, inputTokens: 10, cacheWriteTokens: 90 } }),
+      [100, null, null, null, 90]);
   } finally { await cleanup(root); }
 });
 
