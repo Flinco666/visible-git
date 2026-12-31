@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { access, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
+import { channel } from 'node:diagnostics_channel';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
@@ -3306,6 +3307,38 @@ async function earlyCommit(cwd) {
   await gitOk(cwd,['add','--','src/result.js']);
   await gitOk(cwd,['commit','-m','external']);
 }
+
+test('Board: one status read per worktree and fresh paths on the next poll', async () => {
+  await runFixture(earlyCommit, async ({ branch, service }) => {
+    const cwd = branch.worktreePath;
+    const pending = path.join(cwd, 'src/pending.js');
+    const head = await text(cwd, ['rev-parse', 'HEAD']);
+    await writeFile(pending, 'export default 2;\n');
+
+    const processes = [];
+    const record = event => processes.push(event.process);
+    const children = channel('child_process');
+    children.subscribe(record);
+    let state;
+    try { state = await service.getState(); }
+    finally { children.unsubscribe(record); }
+    const commands = processes.filter(p => p.spawnfile === 'git').map(p => p.spawnargs);
+    assert.equal(commands.filter(args => args.includes('status')).length, 1);
+    const { local } = state.branches.find(b => b.id === branch.id);
+    assert.equal(local.headSha, head);
+    assert.equal(local.dirty, true);
+    assert.deepEqual(local.changedFiles, ['src/pending.js', 'src/result.js']);
+
+    await rm(pending);
+    await gitOk(cwd, ['commit', '--allow-empty', '-m', 'advance between polls']);
+    const fresh = (await service.getState()).branches.find(b => b.id === branch.id).local;
+    assert.notEqual(fresh.headSha, head);
+    assert.equal(fresh.headSha, await text(cwd, ['rev-parse', 'HEAD']));
+    assert.equal(fresh.dirty, false);
+    assert.deepEqual(fresh.changedFiles, ['src/result.js']);
+    assert.notEqual(fresh.fingerprint, local.fingerprint);
+  });
+});
 
 test('Historical acceptance: approval is bound to the report run and the reviewed code', async () => {
   await runFixture(earlyCommit, async ({ root, service, branch, node, ids }) => {
