@@ -75,3 +75,22 @@ test('Export history indicates omitted entries and clipped text only for selecte
   assert.equal(omitted.branches[0].logsTruncated, undefined);
   assert.equal(omitted.branches[0].conversationTruncated, undefined);
 });
+
+test('Exports keep review text after web links while hiding local paths and credentials', async () => {
+  const objective = [
+    '文档 https://docs.example.org/guide?lang=zh 请复查键盘操作。',
+    'http://example.org/status 测试结束。 D:\\private-folder\\notes.txt',
+    'https://reviewer:sample-pass@example.org/demo?token=sample-token',
+    'https://example.org/guide /home/private-folder/notes.txt',
+    'C:/private-folder/notes.txt',
+    '\\\\server\\private-folder\\notes.txt',
+    'file:///Users/private-folder/notes.txt',
+  ].join('\n');
+  const service = { getState: async () => ({ ...state, goal: { ...state.goal, objective } }) };
+  for (const format of ['json', 'md', 'html']) {
+    const { content } = await exportReport(service, { format, projectId: 'a', projectRoot: state.root }, 'session-a');
+    assert.ok(content.includes('https://docs.example.org/guide?lang=zh 请复查键盘操作。'));
+    assert.ok(content.includes('http://example.org/status 测试结束。'));
+    assert.doesNotMatch(content, /private-folder|sample-pass|sample-token/);
+  }
+});
