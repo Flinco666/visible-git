@@ -3475,6 +3475,21 @@ test('Timeline: native image and text survive reload and enforce controller/run 
   } finally { await cleanup(root); }
 });
 
+test('Git: WIP stages a literal path list larger than the Windows command line', async () => {
+  const root = await makeProject();
+  try {
+    const files = Array.from({ length: 360 }, (_, i) => 'src/[模块 ' + i + '] ' + 'section-'.repeat(10) + '.js');
+    assert.ok(files.join(' ').length > 32767);
+    for (const file of files) await writeFile(path.join(root, file), 'export default 1;\n');
+    await gitOk(root, ['rm', '--', 'src/app.js']);
+    const sha = await wipSnapshot(root, { message: 'save large change' });
+    assert.ok(sha);
+    const saved = await text(root, ['ls-tree', '-r', '--name-only', sha, '--', 'src']);
+    assert.deepEqual(saved.split('\n'), files.sort());
+    assert.equal(await text(root, ['status', '--porcelain']), '');
+  } finally { await cleanup(root); }
+});
+
 test('Git: WIP saves staged and unstaged deletions alongside new files', async () => {
   const root = await makeProject({ 'src/old.js': 'obsolete\n' });
   try {
