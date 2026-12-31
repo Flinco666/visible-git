@@ -13,6 +13,7 @@ import { ProjectRegistry, projectId } from '../lib/project-registry.js';
 import { evaluateAcceptance, overlapWarnings } from '../lib/acceptance.js';
 import { apply as applyRoadmap, needsCrossProjectConfirmation } from '../index.js';
 import { measureRunUsage } from '../lib/token-usage.js';
+import { metrics } from '../lib/insights.js';
 
 const PARENT = { id: 'parent-session' };
 // Keep short source checkouts self-contained. For long paths, use the
@@ -293,6 +294,64 @@ test('Token regression: precise aggregate, partial usage and native per-call rec
   assert.deepEqual(measureRunUsage({},events,visible),{total:532,estimated:false,source:'session_events'});
   assert.deepEqual(measureRunUsage({},[{type:'assistant/attempt',data:{usage:{inputTokens:10,cacheReadTokens:100,outputTokens:2}}},{type:'assistant/message',data:{usage:{inputTokens:20,cacheReadTokens:200,outputTokens:3}}}],visible),{total:335,estimated:false,source:'session_events'});
   assert.equal(measureRunUsage({},[...events,{type:'assistant/message',data:{}}],visible).estimated,true);
+});
+
+test('Token regression: metrics keep the result breakdown when child telemetry is unavailable or incomplete', async () => {
+  const root = await makeProject();
+  try {
+    const service = makeService(root);
+    const branch = { id: 'b-usage', nodes: [{ id: 'n1' }] };
+    const record = async (runId, result, calls = []) => {
+      const node = { id: 'n1', run: { runId } };
+      await service._appendEvent(branch.id, { type: 'run_started', nodeId: node.id, runId });
+      const session = { snapshotEvents: () => calls.map(usage => ({ type: 'assistant/message', data: { usage } })) };
+      await service._recordRunUsageUnsafe(branch, node, result, session);
+      const saved = await service._loadSession(branch.id);
+      const stats = metrics({ branches: [branch], sessions: { [branch.id]: saved } });
+      const stage = stats.branches[0].stages.find(s => s.runId === runId);
+      return [stage.tokens, stage.input, stage.output, stage.cacheRead, stage.cacheWrite];
+    };
+    const usage = { inputTokens: 100, outputTokens: 20, cacheReadTokens: 50, cacheWriteTokens: 0, totalTokens: 170 };
+    assert.deepEqual(await record('r1', { usage }), [170, 150, 20, 50, 0]);
+    assert.deepEqual(await record('r2', { usage: {}, tokenUsage: { ...usage, inputTokens: 150 } },
+      [{ inputTokens: 10, outputTokens: 5 }]), [170, 150, 20, 50, 0]);
+    assert.deepEqual(await record('r3', { usage: { totalTokens: 170 } }, [usage]), [170, 150, 20, 50, 0]);
+    assert.deepEqual(await record('r4', { usage: { totalTokens: 170 } }), [170, null, null, null, null]);
+    assert.deepEqual(await record('r5', { usage: { totalTokens: 170 } }, [{ inputTokens: 10, outputTokens: 5 }]),
+      [170, null, null, null, null]);
+    assert.deepEqual(await record('r6', {}, [usage, usage]), [340, 300, 40, 100, 0]);
+    assert.deepEqual(await record('r7', { usage: { totalTokens: 10, outputTokens: 20 } }), [10, null, null, null, null]);
+    // Matching totals alone do not make the two breakdowns compatible.
+    const call = { inputTokens: 20, cacheReadTokens: 60, outputTokens: 20, totalTokens: 100 };
+    assert.deepEqual(await record('r8', { usage: { totalTokens: 100, outputTokens: 90 } }, [call]),
+      [100, 10, 90, null, null]);
+    assert.deepEqual(await record('r9', { usage: { totalTokens: 100, cacheWriteTokens: 30 } }, [call]),
+      [100, null, null, null, 30]);
+    assert.deepEqual(await record('r10', { usage: { totalTokens: 100, cacheReadTokens: 0 } }, [call]),
+      [100, null, null, 0, null]);
+    assert.deepEqual(await record('r11', { usage: { totalTokens: 100, outputTokens: 20 } }, [call]),
+      [100, 80, 20, 60, null]);
+    // With no output in the result, its input is still a constraint: it can
+    // be either aggregate input or non-cached input, never a third split.
+    assert.deepEqual(await record('r12', { usage: { totalTokens: 100, inputTokens: 90 } }, [call]),
+      [100, null, null, null, null]);
+    assert.deepEqual(await record('r13', { usage: { totalTokens: 100, inputTokens: 20 } }, [call]),
+      [100, 80, 20, 60, null]);
+    assert.deepEqual(await record('r14', { tokenUsage: { total_tokens: 100, prompt_tokens: 80 } }, [call]),
+      [100, 80, 20, 60, null]);
+    assert.deepEqual(await record('r15', { tokenUsage: { total_tokens: 100, prompt_tokens: 50 } }, [call]),
+      [100, null, null, null, null]);
+    // A child call exposing input without the corresponding output cannot
+    // donate its cache count to a different input/output split.
+    assert.deepEqual(await record('r16', { usage: { totalTokens: 100, outputTokens: 90 } },
+      [{ totalTokens: 100, inputTokens: 80, cacheReadTokens: 5 }]), [100, 10, 90, null, null]);
+    assert.deepEqual(await record('r17', { usage: { totalTokens: 100, inputTokens: 110 } }, [call]),
+      [100, null, null, null, null]);
+    assert.deepEqual(await record('r18', { usage: { totalTokens: 100, inputTokens: 10, cacheWriteTokens: 100 } }),
+      [100, null, null, null, null]);
+    assert.deepEqual(await record('r19', { usage: { totalTokens: 100, inputTokens: 10, cacheWriteTokens: 90 } }),
+      [100, null, null, null, 90]);
+  } finally { await cleanup(root); }
 });
 
 test('Token regression: 120000 rotates after completion, acceptance rotates independently, and old events and worktree survive', async () => {
