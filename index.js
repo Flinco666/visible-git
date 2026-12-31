@@ -776,7 +776,8 @@ export function apply(ctx, config = {}) {
     required: ['branchId'],
     async run(args) {
       const merge = await getRoadmap().previewMerge({ branchId: args.branchId });
-      return `合并预览 ${merge.id}：状态 ${merge.status}。${merge.summary}\n合并建议：${merge.recommendation}\n${merge.status === 'ready' ? '请用户到界面点击“确认 Squash 合并”来完成合并。' : '当前不会自动合并，请先按建议处理。'}`;
+      const action = merge.noChanges ? '确认交付（无改动）' : '确认 Squash 合并';
+      return `合并预览 ${merge.id}：状态 ${merge.status}。${merge.summary}\n合并建议：${merge.recommendation}\n${merge.status === 'ready' ? `请用户到界面点击“${action}”完成交付。` : '当前不会自动合并，请先按建议处理。'}`;
     },
   });
 

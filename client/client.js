@@ -1370,6 +1370,8 @@ window.__ModuleLoader__.load({
       </div>`;
     }
 
+    const mergeAction = request => request.noChanges ? '确认交付（无改动）' : '确认 Squash 合并';
+
     function renderMergeTab(branch, s) {
       const request = branch.merge;
       const nodes = branch.nodes || [];
@@ -1389,18 +1391,20 @@ window.__ModuleLoader__.load({
       const status = request.status === 'ready' && (branch.acceptance?.status !== 'mergeable' || request.sourceSha !== branch.local?.headSha) ? 'blocked' : request.status || 'blocked';
       const merged = status === 'merged';
       const cleanReady = status === 'ready';
+      const mergedTitle = request.noChanges ? '已交付，代码无改动' : '已 Squash 合并';
+      const label = request.noChanges && merged ? '已交付' : request.noChanges && cleanReady ? '可交付' : MERGE_LABEL[status] || status;
       const conflict = status === 'conflict';
       const files = request.changed?.files || [];
       return `<div class="ar-merge-tab">
         <p class="ar-evidence-reason">${esc(branch.acceptance?.label)} · ${esc(branch.acceptance?.reasons?.join('；'))}</p>
-        <div class="ar-merge-state state-${esc(status)}"><span class="ar-merge-state-icon">${merged ? '✓' : conflict ? '!' : cleanReady ? '⇄' : '…'}</span><div><div class="ar-eyebrow"><span>合并预览</span><span class="ar-eyebrow-rule"></span><span class="ar-overall-code">${esc(fmtTime(request.requestedAt || request.mergedAt))}</span></div><h3>${esc(merged ? '已 Squash 合并' : conflict ? '检测到合并冲突，不会自动合并' : cleanReady ? '预览通过，等待你确认' : '暂不能合并')}</h3><span class="ar-merge-status-text">${esc(MERGE_LABEL[status] || status)}${request.targetLabel ? ` → ${esc(request.targetLabel)}` : ''}</span></div></div>
+        <div class="ar-merge-state state-${esc(status)}"><span class="ar-merge-state-icon">${merged ? '✓' : conflict ? '!' : cleanReady ? '⇄' : '…'}</span><div><div class="ar-eyebrow"><span>合并预览</span><span class="ar-eyebrow-rule"></span><span class="ar-overall-code">${esc(fmtTime(request.requestedAt || request.mergedAt))}</span></div><h3>${esc(merged ? mergedTitle : conflict ? '检测到合并冲突，不会自动合并' : cleanReady ? '预览通过，等待你确认' : '暂不能合并')}</h3><span class="ar-merge-status-text">${esc(label)}${request.targetLabel ? ` → ${esc(request.targetLabel)}` : ''}</span></div></div>
         <div class="ar-merge-summary"><div class="ar-field-label">AI 摘要</div><p>${esc(request.summary || '')}</p></div>
         <div class="ar-merge-advice"><div class="ar-field-label">AI 合并建议</div><p>${esc(request.recommendation || '')}</p></div>
         ${request.warnings?.length ? `<div class="ar-merge-warnings"><div class="ar-field-label">合并前提醒</div><ul>${request.warnings.map((item) => `<li>${esc(item)}</li>`).join('')}</ul></div>` : ''}
         ${request.files?.length ? `<div class="ar-merge-conflicts"><div class="ar-field-label">冲突文件</div><ul>${request.files.map((file) => `<li><code>${esc(file)}</code></li>`).join('')}</ul></div>` : ''}
-        ${files.length ? `<details class="ar-fold ar-merge-files"><summary><span class="ar-fold-label">本次合并改动</span><span class="ar-fold-title">${files.length} 个文件 · +${request.changed.total.additions} / −${request.changed.total.deletions}</span><span class="ar-fold-arrow">⌄</span></summary><ul class="ar-file-list">${files.map((file) => `<li><span class="ar-file-status">${esc(String(file.status || 'M').charAt(0))}</span><code>${esc(file.path)}</code><span class="ar-file-stat"><b>+${file.additions ?? 0}</b> <em>−${file.deletions ?? 0}</em></span></li>`).join('')}</ul></details>` : ''}
-        ${merged ? `<div class="ar-merged-receipt"><span>✓</span><div><b>已生成合并提交 <code>${esc(short(request.mergedSha))}</code></b><p>目标分支：<code>${esc(request.targetBranch || request.targetLabel || '')}</code> · ${esc(fullTime(request.mergedAt))}</p></div></div>` : ''}
-        <div class="ar-merge-actions">${merged ? '' : cleanReady ? `<button type="button" class="ar-btn ar-btn-primary" data-action="confirm-merge" data-branch="${esc(branch.id)}">确认 Squash 合并 <span aria-hidden="true">→</span></button><button type="button" class="ar-btn ar-btn-quiet" data-action="preview-merge" data-branch="${esc(branch.id)}">重新预览</button>` : `<button type="button" class="ar-btn ar-btn-quiet" data-action="preview-merge" data-branch="${esc(branch.id)}">重新生成预览</button>${conflict ? '<span class="ar-merge-guard">先处理冲突，再重新预览与确认。默认不会替你自动合并。</span>' : ''}`}</div>
+        ${files.length && !request.noChanges ? `<details class="ar-fold ar-merge-files"><summary><span class="ar-fold-label">本次合并改动</span><span class="ar-fold-title">${files.length} 个文件 · +${request.changed.total.additions} / −${request.changed.total.deletions}</span><span class="ar-fold-arrow">⌄</span></summary><ul class="ar-file-list">${files.map((file) => `<li><span class="ar-file-status">${esc(String(file.status || 'M').charAt(0))}</span><code>${esc(file.path)}</code><span class="ar-file-stat"><b>+${file.additions ?? 0}</b> <em>−${file.deletions ?? 0}</em></span></li>`).join('')}</ul></details>` : ''}
+        ${merged ? `<div class="ar-merged-receipt"><span>✓</span><div><b>${request.noChanges ? '沿用目标提交' : '已生成合并提交'} <code>${esc(short(request.mergedSha))}</code></b><p>目标分支：<code>${esc(request.targetBranch || request.targetLabel || '')}</code> · ${esc(fullTime(request.mergedAt))}</p></div></div>` : ''}
+        <div class="ar-merge-actions">${merged ? '' : cleanReady ? `<button type="button" class="ar-btn ar-btn-primary" data-action="confirm-merge" data-branch="${esc(branch.id)}">${mergeAction(request)} <span aria-hidden="true">→</span></button><button type="button" class="ar-btn ar-btn-quiet" data-action="preview-merge" data-branch="${esc(branch.id)}">重新预览</button>` : `<button type="button" class="ar-btn ar-btn-quiet" data-action="preview-merge" data-branch="${esc(branch.id)}">重新生成预览</button>${conflict ? '<span class="ar-merge-guard">先处理冲突，再重新预览与确认。默认不会替你自动合并。</span>' : ''}`}</div>
       </div>`;
     }
 
@@ -1611,12 +1615,12 @@ window.__ModuleLoader__.load({
         const request = branch?.merge;
         if (!request || request.id !== dialog.requestId || request.status !== 'ready' || branch.acceptance?.status !== 'mergeable')
           return modalFrame('合并预览已失效', 'MERGE', '<div class="ar-form"><p>请重新预览后确认。</p><button class="ar-btn" data-action="close-dialog">返回</button></div>');
-        return modalFrame('确认 Squash 合并', 'FINAL CONFIRMATION', `<form data-form="merge" data-branch="${esc(branch.id)}" data-request="${esc(request.id || '')}" class="ar-form">
+        return modalFrame(mergeAction(request), 'FINAL CONFIRMATION', `<form data-form="merge" data-branch="${esc(branch.id)}" data-request="${esc(request.id || '')}" class="ar-form">
           <div class="ar-approve-hero"><span class="ar-approve-icon merge">⇄</span><div><b>${esc(branch.title)} <span class="ar-merge-to">→</span> ${esc(request.targetLabel || '目标分支')}</b><p>${esc(request.targetBranch || '')}</p></div></div>
-          <p class="ar-confirm-text">预览通过，未发现冲突。确认后会立即把源分支的全部改动以 <strong>Squash</strong> 方式合入目标分支，并在目标分支生成一个合并提交。完成后本分支会标记为已合并。</p>
+          <p class="ar-confirm-text">${request.noChanges ? '两条分支的文件内容一致。确认后将沿用目标分支的现有提交，记录交付并解锁满足条件的后续分支。不会创建空提交。' : '预览通过，未发现冲突。确认后会立即把源分支的全部改动以 <strong>Squash</strong> 方式合入目标分支，并在目标分支生成一个合并提交。完成后本分支会标记为已合并。'}</p>
           <div class="ar-merge-summary compact"><div class="ar-field-label">AI 摘要</div><p>${esc(request.summary || '')}</p></div>
           <div class="ar-warning-box soft"><b>这是唯一的手动合并确认。</b><p>若确认前目标分支或源分支又发生变化，合并会被拒绝并提示你重新预览。</p></div>
-          <div class="ar-form-actions"><button type="button" class="ar-btn ar-btn-quiet" data-action="close-dialog">返回再检查</button><button type="submit" class="ar-btn ar-btn-primary">确认 Squash 合并</button></div></form>`);
+          <div class="ar-form-actions"><button type="button" class="ar-btn ar-btn-quiet" data-action="close-dialog">返回再检查</button><button type="submit" class="ar-btn ar-btn-primary">${mergeAction(request)}</button></div></form>`);
       }
       if (dialog.type === 'changes') {
         const files = dialog.paths || [];
@@ -1983,7 +1987,7 @@ window.__ModuleLoader__.load({
           h('h4', null, historical ? '历史验收结果' : '当前验收状态'),
           h('p', null, h('span', { className: `ar-timeline-report-accept ${displayAcceptanceTone}` }, displayAcceptance)),
           historical && matchingApproval ? h('p', null, `验收提交 ${reportApproval.approvedSha.slice(0, 8)} · ${reportApproval.at}`) : null,
-          delivered ? h('p', null, `交付提交 ${delivery.mergedSha.slice(0, 8)} · ${delivery.at}`) : null,
+          delivered ? h('p', null, `${delivery.noChanges ? '沿用目标提交' : '交付提交'} ${delivery.mergedSha.slice(0, 8)} · ${delivery.at}`) : null,
           delivered && !verifiedApproval ? h('p', null, '用户验收并交付了后续代码，无法确认与汇报时代码一致。') : null,
           reasons.length ? h('p',null,reasons.join('；')) : null,
           (auditState === 'warning' || currentNode?.scopeRepairRecord) && rawBlocks.length ? h('div', { className: 'ar-timeline-report-issues' },
@@ -3340,7 +3344,7 @@ window.__ModuleLoader__.load({
               await load();
               setUi((prev) => ({ ...prev, dialog: null, drawerId: form.dataset.branch, drawerTab: 'merge' }));
               const unlocked = result.unlockedBranchIds?.length || 0;
-              notify('success', `已 Squash 合并：${short(result.mergedSha)} → ${result.targetBranch}${unlocked ? `；已解锁 ${unlocked} 条等待分支，可手动开工（不会自动派发）` : ''}`);
+              notify('success', `${result.request?.noChanges ? '已交付，沿用目标提交 ' : '已 Squash 合并：'}${short(result.mergedSha)} → ${result.targetBranch}${unlocked ? `；已解锁 ${unlocked} 条等待分支，可手动开工（不会自动派发）` : ''}`);
             });
             break;
           default: break;
@@ -3534,7 +3538,7 @@ window.__ModuleLoader__.load({
       // suite; the DSH loader ignores extra fields on a client module.
       __test: {
         FileBrowser, STAGE_REPORT_DEFINITION, reportPresentation, StageReportTimelineNode, ReportMedia, renderGraph, RoadmapPanel, ProjectPill,
-        renderUnboundRoadmap,
+        renderUnboundRoadmap, renderMergeTab, renderDialog,
         layoutGraph, dependencyEdgeMarkup, topologyEdgeRoute, fitGraphView, bindGraphResize, savedGraphView,
         TOPOLOGY_METRICS: { CARD_W, CARD_H, COL_GAP, ROW_GAP, GRAPH_PAD, HUB_W, HUB_H, HUB_GAP, MILESTONE_W, MILESTONE_GAP, DETOUR_LANE_STEP },
         BROWSE_UI_RESET, createRoadmapStateGate, bindRoadmapDomChange, roadmapStatePath, readStoredBrowseRoot, rememberBrowseRoot,
