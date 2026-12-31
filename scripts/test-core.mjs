@@ -2186,7 +2186,95 @@ test('No-diff acceptance: existing code may satisfy a node; approval needs expli
     const accepted = state.branches.find((b) => b.id === branch.id);
     assert.equal(accepted.nodes[0].noChangesAccepted.by, 'user');
     assert.equal(accepted.acceptance.status, 'mergeable');
+    const before = await text(root, ['rev-parse', 'HEAD']);
+    const preview = await service.previewMerge({ branchId: branch.id });
+    assert.equal(preview.status, 'ready');
+    assert.equal(preview.noChanges, true);
+    assert.match(preview.recommendation, /不会创建空提交/);
+    const result = await service.confirmMerge({ branchId: branch.id, requestId: preview.id });
+    assert.equal(result.mergedSha, before);
+    assert.equal(await text(root, ['rev-parse', 'HEAD']), before);
+    const saved = await makeService(root, fake).getState();
+    const delivered = saved.branches.find(b => b.id === branch.id);
+    assert.equal(delivered.acceptance.status, 'delivered');
+    assert.equal(delivered.stageReports[0].deliveryResult.noChanges, true);
+    assert.equal(delivered.stageReports[0].deliveryResult.mergedSha, before);
+    assert.equal(await text(root, ['status', '--porcelain']), '');
+    await assert.rejects(service.confirmMerge({ branchId: branch.id, requestId: preview.id }), /已经合并/);
   } finally { await cleanup(root); }
+});
+
+test('No-diff delivery: unlocking dependants requires confirmation against the current target', async () => {
+  const root = await makeProject();
+  const fake = createFakeSubagents(async () => {});
+  const { services, plan: fixture } = initialFixture();
+  fixture.modules = fixture.modules.slice(0, 2);
+  const service = new RoadmapService({ root, ...services, subagents: fake });
+  try {
+    const plan = await service.generateAutoPlan({ title: '验证前置条件', objective: '核实已有功能后继续开发' });
+    await service.confirmAutoPlan({ planId: plan.id, dispatch: true, parent: PARENT });
+    const { branches } = await service.getState();
+    const first = branches.find(b => b.role === 'prerequisite');
+    const next = branches.find(b => b.dependsOnBranchIds.includes(first.id));
+    const ids = { branchId: first.id, nodeId: first.nodes[0].id };
+    const receipt = { completed: ['已验证'], changes: [], noChangesNeeded: true };
+    fake.finish(0, { output: [{ type: 'text', text: '<!-- AI_ROADMAP_STAGE_RESULT -->\n' +
+      JSON.stringify(receipt) + '\n<!-- /AI_ROADMAP_STAGE_RESULT -->' }] });
+    await waitFor(async () => (await nodeOf(service, first.id, ids.nodeId)).branch.stageReports?.length);
+    assert.equal((await service.previewMerge(ids)).status, 'blocked');
+    await service.approveNode(ids);
+    const preview = await service.previewMerge(ids);
+    assert.equal(preview.status, 'ready');
+    assert.equal((await service.getState()).branches.find(b => b.id === next.id).readiness.state, 'waiting');
+
+    await gitOk(root, ['commit', '--allow-empty', '-m', 'advance target without changing its tree']);
+    await assert.rejects(service.confirmMerge({ ...ids, requestId: preview.id }), /目标分支.*变化/);
+    const refreshed = await service.previewMerge(ids);
+    assert.equal(refreshed.noChanges, true);
+    assert.notEqual(refreshed.targetSha, refreshed.sourceSha);
+    const result = await service.confirmMerge({ ...ids, requestId: refreshed.id });
+    assert.deepEqual(result.unlockedBranchIds, [next.id]);
+    assert.equal(result.mergedSha, refreshed.targetSha);
+    const unlocked = (await service.getState()).branches.find(b => b.id === next.id);
+    assert.equal(unlocked.readiness.state, 'ready');
+    assert.equal(unlocked.materialized, false);
+    assert.equal(fake.calls.length, 1);
+  } finally { await cleanup(root); }
+});
+
+test('No-diff delivery: an already integrated source cannot attest a different target tree', async () => {
+  await runFixture(earlyCommit, async ({ service, ids, branch, root }) => {
+    await service.approveNode(ids);
+    await gitOk(root, ['merge', '--ff-only', branch.gitBranch]);
+    await writeFile(path.join(root, 'src/result.js'), 'changed on main\n');
+    await gitOk(root, ['commit', '-am', 'change the previously approved file']);
+    const preview = await service.previewMerge(ids);
+    assert.equal(preview.status, 'blocked');
+    assert.match(preview.recommendation, /目标代码与验收版本不同/);
+    await assert.rejects(service.confirmMerge({ ...ids, requestId: preview.id }), /不可确认/);
+    assert.equal((await service.getState()).branches[0].stageReports[0].deliveryResult, undefined);
+  });
+});
+
+test('No-diff delivery: the confirmation and receipt distinguish reused commits from squash commits', async () => {
+  const source = await readFile(new URL('../client/client.js', import.meta.url), 'utf8');
+  let spec;
+  new Function('window', source)({ __ModuleLoader__: { load(value) { spec = value; } } });
+  const { renderMergeTab, renderDialog } = spec.factory(() => ({})).__test;
+  const merge = { id: 'm', status: 'ready', sourceSha: 'abc', noChanges: true };
+  const branch = { id: 'b', merge, local: { headSha: 'abc' }, acceptance: { status: 'mergeable' } };
+  const dialog = () => renderDialog({ branches: [branch] }, { dialog: { type: 'merge', branchId: 'b', requestId: 'm' } });
+  assert.match(renderMergeTab(branch), /确认交付（无改动）/);
+  assert.match(dialog(), /不会创建空提交/);
+  assert.doesNotMatch(dialog(), /Squash/);
+  merge.status = 'merged';
+  merge.mergedSha = 'abc';
+  assert.match(renderMergeTab(branch), /沿用目标提交/);
+  assert.doesNotMatch(renderMergeTab(branch), /已生成合并提交|已 Squash 合并/);
+  delete merge.noChanges;
+  assert.match(renderMergeTab(branch), /已生成合并提交/);
+  merge.status = 'ready';
+  assert.match(dialog(), /确认 Squash 合并/);
 });
 
 test('Controller migration: one legacy association is safe to adopt, two associations require an explicit choice', async () => {
