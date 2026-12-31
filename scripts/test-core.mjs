@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
-import { git, gitOk, refExists, text } from '../lib/git.js';
+import { git, gitOk, refExists, text, wipSnapshot } from '../lib/git.js';
 import { RoadmapService } from '../lib/roadmap-service.js';
 import { buildNodePrompt } from '../lib/prompts.js';
 import { ProjectRegistry, projectId } from '../lib/project-registry.js';
@@ -3473,6 +3473,73 @@ test('Timeline: native image and text survive reload and enforce controller/run 
     await assert.rejects(restarted.getArtifact({...args,projectRoot:path.dirname(root)},'main'),/无权/);
     assert.equal((await restarted.getArtifact(args,'main')).content,pixel.toString('base64'));
   } finally { await cleanup(root); }
+});
+
+test('Git: WIP stages a literal path list larger than the Windows command line', async () => {
+  const root = await makeProject();
+  try {
+    const files = Array.from({ length: 360 }, (_, i) => 'src/[模块 ' + i + '] ' + 'section-'.repeat(10) + '.js');
+    assert.ok(files.join(' ').length > 32767);
+    for (const file of files) await writeFile(path.join(root, file), 'export default 1;\n');
+    await gitOk(root, ['rm', '--', 'src/app.js']);
+    const sha = await wipSnapshot(root, { message: 'save large change' });
+    assert.ok(sha);
+    const saved = await text(root, ['ls-tree', '-r', '--name-only', sha, '--', 'src']);
+    assert.deepEqual(saved.split('\n'), files.sort());
+    assert.equal(await text(root, ['status', '--porcelain']), '');
+  } finally { await cleanup(root); }
+});
+
+test('Git: WIP saves staged and unstaged deletions alongside new files', async () => {
+  const root = await makeProject({ 'src/old.js': 'obsolete\n' });
+  try {
+    await gitOk(root, ['rm', '--', 'src/app.js']);
+    await rm(path.join(root, 'src/old.js'));
+    await writeFile(path.join(root, 'src/new.js'), 'replacement\n');
+    const sha = await wipSnapshot(root, { message: 'save work' });
+    assert.ok(sha);
+    assert.equal(await text(root, ['ls-tree', '-r', '--name-only', sha, '--', 'src']), 'src/new.js');
+    assert.equal(await text(root, ['status', '--porcelain']), '');
+  } finally { await cleanup(root); }
+});
+
+test('Git: WIP leaves a staged deletion and its untracked replacement separate', async () => {
+  const root = await makeProject();
+  try {
+    await gitOk(root, ['rm', '--cached', '--', 'src/app.js']);
+    await writeFile(path.join(root, 'src/app.js'), 'replacement\n');
+    const before = await text(root, ['rev-parse', 'HEAD']);
+    await assert.rejects(wipSnapshot(root, { message: 'save work' }), /部分暂存或冲突/);
+    assert.equal(await text(root, ['rev-parse', 'HEAD']), before);
+    assert.equal(await text(root, ['status', '--porcelain', '-uall']), 'D  src/app.js\n?? src/app.js');
+    assert.equal(await readFile(path.join(root, 'src/app.js'), 'utf8'), 'replacement\n');
+  } finally { await cleanup(root); }
+});
+
+test('Git: a staged rename is checkpointed before review without accepting the node', async () => {
+  await runFixture(async cwd => {
+    await gitOk(cwd, ['mv', '--', 'src/app.js', 'src/renamed.js']);
+    await writeFile(path.join(cwd, 'src/note.md'), 'updated\n');
+  }, async ({ branch, node }) => {
+    const cwd = branch.worktreePath;
+    assert.ok(node.pluginCheckpoint?.sha);
+    assert.deepEqual(node.pluginCheckpoint.files, ['src/app.js', 'src/note.md', 'src/renamed.js']);
+    assert.equal(await text(cwd, ['ls-tree', '-r', '--name-only', node.pluginCheckpoint.sha, '--', 'src']), 'src/note.md\nsrc/renamed.js');
+    assert.equal(branch.stageReports[0].snapshot.clean, true);
+    assert.equal(node.status, 'review');
+    assert.equal(node.commit, null);
+  });
+});
+
+test('Git: approval preserves a staged deletion after an agent commit', async () => {
+  await runFixture(async cwd => {
+    await earlyCommit(cwd);
+    await gitOk(cwd, ['rm', '--', 'src/app.js']);
+  }, async ({ service, branch, ids }) => {
+    const result = await service.approveNode(ids);
+    assert.equal(result.status, 'done');
+    assert.equal(await text(branch.worktreePath, ['ls-tree', '-r', '--name-only', result.commit.sha, '--', 'src']), 'src/result.js');
+  });
 });
 
 test('Audit: staged changes hidden by working copy block approval without changing index',async()=>{
