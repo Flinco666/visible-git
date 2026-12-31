@@ -321,6 +321,16 @@ test('Token regression: metrics keep the result breakdown when child telemetry i
       [170, null, null, null, null]);
     assert.deepEqual(await record('r6', {}, [usage, usage]), [340, 300, 40, 100, 0]);
     assert.deepEqual(await record('r7', { usage: { totalTokens: 10, outputTokens: 20 } }), [10, null, null, null, null]);
+    // Matching totals alone do not make the two breakdowns compatible.
+    const call = { inputTokens: 20, cacheReadTokens: 60, outputTokens: 20, totalTokens: 100 };
+    assert.deepEqual(await record('r8', { usage: { totalTokens: 100, outputTokens: 90 } }, [call]),
+      [100, 10, 90, null, null]);
+    assert.deepEqual(await record('r9', { usage: { totalTokens: 100, cacheWriteTokens: 30 } }, [call]),
+      [100, null, null, null, 30]);
+    assert.deepEqual(await record('r10', { usage: { totalTokens: 100, cacheReadTokens: 0 } }, [call]),
+      [100, null, null, 0, null]);
+    assert.deepEqual(await record('r11', { usage: { totalTokens: 100, outputTokens: 20 } }, [call]),
+      [100, 80, 20, 60, null]);
   } finally { await cleanup(root); }
 });
 
